@@ -1,0 +1,21 @@
+flowchart TB
+    subgraph LIT["10-Paper Peer-Reviewed Scientific Canon (docs/LITERATURE_SYNTHESIS.md)"]
+        P1["Turner (2004) + Zuker (1981)\n6x6 dH/dS Stacking + GNRA"]
+        P2["McCaskill (1990) + Schuster (1994)\nExact Log-Q PF + Neutral-Net"]
+        P3["Eigen (1971/77) + Vaidya (2012)\nError Catastrophe + Coop Race"]
+        P4["Kauffman (1986) + Hordijk-Steel (2004)\nRAF / CAF / irrRAF Closure"]
+        P5["Damer-Deamer (2020) + Braun (2021)\nProtocells + Tm Melting + Ligation"]
+    end
+
+    subgraph CAPI["C++20 Dual-Grayskull Core + C99 FFI (libtt_abio_capi[_tt].so)"]
+        ENG["6 Accelerated Research Modules\n+ 4 Bare-Metal RISC-V L1 Kernels"]
+        FFI["Stable extern C JSON & Telemetry ABI\n0:CPU | 1:e150 | 2:e75 | 3:Dual 196c"]
+    end
+
+    subgraph TUI["Rust Ratatui 0.30.2 Workbench (bin/tt-abio-tui[-tt])"]
+        HDR["Live Sysfs Telemetry Header\ne150 + e75 Temp/Power/AICLK/AER"]
+        TABS["6 Interactive Scientific Dashboards\nSparklines | BarCharts | Gauges | Color RNA"]
+        CHK["Headless TestBackend CI\n--check-render (140x40) + cargo test"]
+    end
+
+    P1 & P2 & P3 & P4 & P5 --> ENG --> FFI --> HDR & TABS & CHK

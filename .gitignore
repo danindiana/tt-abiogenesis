@@ -1,5 +1,8 @@
 bin/
+lib/
 build/
+rust/target/
+rust/target-tt/
 *.o
 *.a
 *.so

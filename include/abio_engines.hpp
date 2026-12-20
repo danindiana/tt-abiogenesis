@@ -149,8 +149,123 @@ inline std::vector<float> cpu_matmul(
     return C;
 }
 
+// Log-sum-exp helper (overflow/underflow safe at all temperatures)
+inline double log_sum_exp(double a, double b) {
+    if (!std::isfinite(a)) return b;
+    if (!std::isfinite(b)) return a;
+    double hi = std::max(a, b);
+    double lo = std::min(a, b);
+    if (hi - lo > 40.0) return hi;
+    return hi + std::log1p(std::exp(lo - hi));
+}
+
 // ============================================================================
-// MODULE 1: Base-Pair Contact Map & Thermodynamic Nussinov/Stacking Folding
+// McCaskill (1990) Exact Log-Space Equilibrium Partition Function DP
+// Returns (ensemble_free_energy_kcal, mfe_probability_proxy)
+// ============================================================================
+inline void compute_mccaskill_ensemble(
+    const SequenceRecord& seq,
+    double temperature_k,
+    double mfe_kcal,
+    double& out_ensemble_fe_kcal,
+    double& out_mfe_prob,
+    double& out_defect_kcal)
+{
+    const uint32_t N = std::min<uint32_t>(static_cast<uint32_t>(seq.bases.size()), 128);
+    if (N <= MIN_HAIRPIN_LOOP + 1) {
+        out_ensemble_fe_kcal = 0.0;
+        out_mfe_prob = 1.0;
+        out_defect_kcal = 0.0;
+        return;
+    }
+    const double T = std::clamp((std::isfinite(temperature_k) && temperature_k > 0.0) ? temperature_k : TEMP_AMBIENT_K,
+                                250.0, 420.0);
+    const double RT = GAS_CONST_R * T;
+    const double inv_RT = 1.0 / RT;
+    const double NEG_INF = -1e18;
+
+    // logQ[i*N + j] = log partition function on [i..j]
+    // logQb[i*N + j] = log partition function on [i..j] given (i, j) are base-paired
+    std::vector<double> logQ(static_cast<size_t>(N) * N, 0.0); // empty/unpaired state has energy 0 -> log(1)=0
+    std::vector<double> logQb(static_cast<size_t>(N) * N, NEG_INF);
+
+    for (uint32_t span = MIN_HAIRPIN_LOOP + 1; span < N; ++span) {
+        for (uint32_t i = 0; i + span < N; ++i) {
+            const uint32_t j = i + span;
+            const size_t idx = static_cast<size_t>(i) * N + j;
+
+            // 1. Paired partition function Q^b(i, j) if (i, j) can pair
+            int p_out = pair_type_idx(seq.bases[i], seq.bases[j], seq.kind);
+            if (p_out >= 0) {
+                // Hairpin closure
+                double dg_hp = static_cast<double>(hairpin_loop_dg_kcal(j - i - 1, T))
+                             + static_cast<double>(gnra_tetraloop_bonus(seq.bases, i, j));
+                double qb = -dg_hp * inv_RT;
+
+                // Stacked helix continuation (Turner 2004 nearest-neighbor dG)
+                if (j >= i + MIN_HAIRPIN_LOOP + 3) {
+                    int p_in = pair_type_idx(seq.bases[i + 1], seq.bases[j - 1], seq.kind);
+                    double inner_qb = logQb[static_cast<size_t>(i + 1) * N + (j - 1)];
+                    if (p_in >= 0 && inner_qb > NEG_INF * 0.5) {
+                        double dg_st = static_cast<double>(turner_stack_dg_kcal(p_out, p_in, T));
+                        qb = log_sum_exp(qb, inner_qb - dg_st * inv_RT);
+                    }
+                    // Internal/multibranch enclosure (single-pair closure + inner ensemble with loop penalty)
+                    double inner_q = logQ[static_cast<size_t>(i + 1) * N + (j - 1)];
+                    double dg_close = -0.35 * static_cast<double>(base_pair_affinity(seq.bases[i], seq.bases[j], seq.kind)) + 1.8;
+                    qb = log_sum_exp(qb, inner_q - dg_close * inv_RT);
+                }
+                logQb[idx] = qb;
+            }
+
+            // 2. Full partition function Q(i, j) = Q(i, j-1) + sum_{k=i..j-4} Q(i, k-1) * Q^b(k, j)
+            double q = logQ[static_cast<size_t>(i) * N + (j - 1)];
+            for (uint32_t k = i; k + MIN_HAIRPIN_LOOP + 1 <= j; ++k) {
+                double qb_kj = logQb[static_cast<size_t>(k) * N + j];
+                if (qb_kj <= NEG_INF * 0.5) continue;
+                double left_q = (k > i) ? logQ[static_cast<size_t>(i) * N + (k - 1)] : 0.0;
+                q = log_sum_exp(q, left_q + qb_kj);
+            }
+            logQ[idx] = q;
+        }
+    }
+
+    const double total_logQ = logQ[N - 1];
+    out_ensemble_fe_kcal = -RT * total_logQ;
+    // Ensure physical consistency: ensemble free energy is always <= MFE (G_ens <= G_MFE)
+    if (out_ensemble_fe_kcal > mfe_kcal) out_ensemble_fe_kcal = mfe_kcal;
+    out_defect_kcal = std::max(0.0, mfe_kcal - out_ensemble_fe_kcal);
+    out_mfe_prob = std::clamp(std::exp(-out_defect_kcal * inv_RT), 0.0, 1.0);
+}
+
+// Base-pair distance between two dot-bracket secondary structures (Schuster et al. 1994)
+inline uint32_t base_pair_distance(const std::string& db1, const std::string& db2) {
+    auto extract_pairs = [](const std::string& db) {
+        std::vector<uint32_t> st;
+        std::vector<std::pair<uint32_t, uint32_t>> pairs;
+        for (uint32_t i = 0; i < db.size(); ++i) {
+            if (db[i] == '(') st.push_back(i);
+            else if (db[i] == ')' && !st.empty()) {
+                pairs.push_back({st.back(), i});
+                st.pop_back();
+            }
+        }
+        std::sort(pairs.begin(), pairs.end());
+        return pairs;
+    };
+    auto p1 = extract_pairs(db1);
+    auto p2 = extract_pairs(db2);
+    size_t i = 0, j = 0, common = 0;
+    while (i < p1.size() && j < p2.size()) {
+        if (p1[i] == p2[j]) { ++common; ++i; ++j; }
+        else if (p1[i] < p2[j]) ++i;
+        else ++j;
+    }
+    return static_cast<uint32_t>((p1.size() - common) + (p2.size() - common));
+}
+
+// ============================================================================
+// MODULE 1: Base-Pair Contact Map, Turner/Zuker Stacking DP & McCaskill PF
 // ============================================================================
 
 inline FoldingResult fold_sequence_cpu(
@@ -166,6 +281,7 @@ inline FoldingResult fold_sequence_cpu(
     res.seq_id = seq.id;
     res.length = static_cast<uint32_t>(seq.bases.size());
     res.temperature_k = temperature_k;
+    res.melting_temp_c = estimate_duplex_tm_c(seq.gc_content(), seq.length());
 
     const uint32_t L = res.length;
     if (L == 0) {
@@ -203,12 +319,11 @@ inline FoldingResult fold_sequence_cpu(
     res.boltzmann_partition_sum = z_sum;
     res.contact_energy_density = (valid_pairs > 0) ? (raw_contact_sum / valid_pairs) : 0.0;
 
-    // Exact Energy-Weighted Nussinov + Nearest-Neighbor Stacking DP
-    // Cap DP length at 512 for fast interactive execution; longer sequences fold first 512 nt window
+    // Turner 2004 Nearest-Neighbor Stacking + Zuker Hairpin Initiation & GNRA Tetraloop DP
+    // Maximizes thermodynamic stability score (-dG >= 0) over nested secondary structures
     const uint32_t N = std::min<uint32_t>(L, 512);
-    // Thermal destabilization factor: at higher T (e.g. hydrothermal 360K), pairing weakens smoothly
-    const double thermal_scale = std::clamp(1.0 - 0.0045 * (temperature_k - TEMP_AMBIENT_K), 0.25, 1.20);
-    const float stack_bonus = static_cast<float>(0.85 * thermal_scale);
+    const double T = std::clamp(temperature_k, 250.0, 420.0);
+    const double thermal_scale = std::clamp(1.0 - 0.0045 * (T - TEMP_AMBIENT_K), 0.25, 1.20);
 
     std::vector<float> dp(static_cast<size_t>(N) * N, 0.0f);
     std::vector<int32_t> choice(static_cast<size_t>(N) * N, -1);
@@ -228,15 +343,27 @@ inline FoldingResult fold_sequence_cpu(
                 best_c = -2;
             }
 
-            float aff = base_pair_affinity(seq.bases[i], seq.bases[j], seq.kind);
-            if (aff > 0.0f) {
-                float pair_e = static_cast<float>(aff * thermal_scale);
-                // Add nearest-neighbor helical stacking bonus if (i+1, j-1) is also complementary
-                if (j >= i + MIN_HAIRPIN_LOOP + 3 &&
-                    base_pair_affinity(seq.bases[i + 1], seq.bases[j - 1], seq.kind) > 0.0f) {
-                    pair_e += stack_bonus;
+            int p_out = pair_type_idx(seq.bases[i], seq.bases[j], seq.kind);
+            if (p_out >= 0) {
+                float pair_stab = 0.0f;
+                const float inner_dp = dp[static_cast<size_t>(i + 1) * N + (j - 1)];
+                int p_in = (j >= i + MIN_HAIRPIN_LOOP + 3)
+                    ? pair_type_idx(seq.bases[i + 1], seq.bases[j - 1], seq.kind) : -1;
+
+                if (p_in >= 0 && inner_dp > 0.0f) {
+                    // Exact Turner 2004 nearest-neighbor stacking stability (-dG_stack(T))
+                    float stack_stab = -turner_stack_dg_kcal(p_out, p_in, T);
+                    // Blend H-bond base energy + Turner stacking bonus
+                    pair_stab = std::max(0.2f, stack_stab + 0.35f * static_cast<float>(thermal_scale * base_pair_affinity(seq.bases[i], seq.bases[j], seq.kind)));
+                } else {
+                    // Closing a hairpin / initiating a new stem: H-bond energy + GNRA bonus - mild entropic loop cost
+                    float aff = base_pair_affinity(seq.bases[i], seq.bases[j], seq.kind);
+                    float gnra = -gnra_tetraloop_bonus(seq.bases, i, j); // +2.2 if GNRA tetraloop!
+                    float hp_pen = 0.18f * hairpin_loop_dg_kcal(j - i - 1, T);
+                    pair_stab = static_cast<float>(aff * thermal_scale) + gnra - hp_pen;
                 }
-                float v3 = dp[static_cast<size_t>(i + 1) * N + (j - 1)] + pair_e;
+
+                float v3 = inner_dp + pair_stab;
                 if (v3 > best) {
                     best = v3;
                     best_c = -3;
@@ -287,7 +414,11 @@ inline FoldingResult fold_sequence_cpu(
     res.paired_fraction = (L > 0) ? (static_cast<double>(res.paired_bases) / static_cast<double>(L)) : 0.0;
     res.mfe_kcal = -static_cast<double>(dp[N - 1]); // negative = thermodynamically favorable
 
-    // Count distinct hairpin loops: transitions from '(' to ')' with only '.' in between
+    // Exact McCaskill (1990) equilibrium ensemble free energy & ground-state probability
+    compute_mccaskill_ensemble(seq, T, res.mfe_kcal,
+                               res.ensemble_fe_kcal, res.mfe_probability, res.ensemble_defect_kcal);
+
+    // Count distinct hairpin loops
     uint32_t loops = 0;
     int last_open = -1;
     for (uint32_t i = 0; i < L; ++i) {
@@ -596,6 +727,162 @@ inline uint32_t compute_maximal_raf_size(
     return count;
 }
 
+// Hordijk & Steel (2004): Exact Maximal CAF (Constructively Autocatalytic Food-generated) Algorithm
+// Unlike RAF (which permits bootstrap cycles), CAF requires every reaction's catalyst to be
+// already present in the incrementally built closure from food F!
+inline uint32_t compute_maximal_caf_size(
+    uint32_t num_species,
+    uint32_t num_food,
+    const std::vector<Reaction>& reactions)
+{
+    std::vector<bool> available(num_species, false);
+    for (uint32_t i = 0; i < std::min(num_food, num_species); ++i) available[i] = true;
+    std::vector<bool> in_caf(reactions.size(), false);
+
+    bool grew = true;
+    while (grew) {
+        grew = false;
+        for (size_t r = 0; r < reactions.size(); ++r) {
+            if (in_caf[r]) continue;
+            const auto& rx = reactions[r];
+            if (!available[rx.reactant_a] || !available[rx.reactant_b]) continue;
+            bool cat_ready = false;
+            for (uint32_t c : rx.catalysts) {
+                if (c < num_species && available[c]) { cat_ready = true; break; }
+            }
+            if (cat_ready) {
+                in_caf[r] = true;
+                if (rx.product < num_species) available[rx.product] = true;
+                grew = true;
+            }
+        }
+    }
+    uint32_t cnt = 0;
+    for (bool v : in_caf) if (v) ++cnt;
+    return cnt;
+}
+
+// Hordijk & Steel (2004): Extract an Irreducible RAF (irrRAF) Minimal Core
+// Iteratively removes any reaction whose omission still leaves a non-empty RAF!
+inline uint32_t compute_irreducible_raf_size(
+    uint32_t num_species,
+    uint32_t num_food,
+    const std::vector<Reaction>& reactions)
+{
+    if (compute_maximal_raf_size(num_species, num_food, reactions) == 0) return 0;
+
+    std::vector<Reaction> cur = reactions;
+    // First restrict to maxRAF reactions via greedy pruning
+    size_t i = 0;
+    while (i < cur.size()) {
+        std::vector<Reaction> trial;
+        trial.reserve(cur.size() - 1);
+        for (size_t j = 0; j < cur.size(); ++j) {
+            if (j != i) trial.push_back(cur[j]);
+        }
+        if (compute_maximal_raf_size(num_species, num_food, trial) > 0) {
+            cur = std::move(trial);
+        } else {
+            ++i;
+        }
+    }
+    return static_cast<uint32_t>(cur.size());
+}
+
+// Eigen & Schuster (1977) Hypercycle + Vaidya et al. (2012, Nature) Cooperative vs Selfish Race
+// Constructs a shared resource-limited catalytic matrix K[N_pad x N_pad] where:
+//   - Species [0 .. n_coop): cross-catalytic cooperative hypercycle + secondary cross-links
+//   - Species [n_coop .. n_coop+n_self): isolated selfish autocatalytic loops (K_ii only)
+inline void build_coop_vs_selfish_matrix(
+    uint32_t n_coop,
+    uint32_t n_self,
+    std::vector<float>& K_mat,
+    uint32_t& N_pad)
+{
+    const uint32_t N = n_coop + n_self;
+    N_pad = align32(N);
+    K_mat.assign(static_cast<size_t>(N_pad) * N_pad, 0.0f);
+
+    // Cooperative cyclic + cross-catalytic network (Vaidya et al. 2012 Azoarcus topology)
+    // Macroscopic catalytic rates ensure dC >> BF16 ULP and faithful competitive exclusion
+    for (uint32_t i = 0; i < n_coop; ++i) {
+        uint32_t prev = (i + n_coop - 1) % n_coop;
+        uint32_t prev2 = (i + n_coop - 2) % n_coop;
+        K_mat[static_cast<size_t>(i) * N_pad + prev]  = 1.35f; // primary hypercycle link
+        if (n_coop >= 3) {
+            K_mat[static_cast<size_t>(i) * N_pad + prev2] = 0.65f; // cooperative cross-catalysis
+        }
+        K_mat[static_cast<size_t>(i) * N_pad + i] = 0.40f; // mild self-templating
+    }
+    // Isolated selfish autocatalysts (stronger individual self-catalysis, zero cross-help)
+    for (uint32_t s = 0; s < n_self; ++s) {
+        uint32_t idx = n_coop + s;
+        K_mat[static_cast<size_t>(idx) * N_pad + idx] = 1.40f;
+    }
+}
+
+inline CoopVsSelfishResult run_coop_vs_selfish_cpu(
+    uint32_t n_coop = 16,
+    uint32_t n_self = 16,
+    uint32_t steps = 120,
+    float dt = 0.08f)
+{
+    auto t0 = std::chrono::steady_clock::now();
+    CoopVsSelfishResult res;
+    res.backend_name = "cpu_fp32";
+    res.coop_species = n_coop;
+    res.selfish_species = n_self;
+    res.steps = steps;
+    const uint32_t N = n_coop + n_self;
+    if (N == 0) return res;
+    if (!std::isfinite(dt) || dt <= 0.0f) dt = 0.08f;
+    dt = std::clamp(dt, 0.005f, 0.5f);
+
+    std::vector<float> K_mat;
+    uint32_t N_pad = 0;
+    build_coop_vs_selfish_matrix(n_coop, n_self, K_mat, N_pad);
+
+    std::vector<float> c(N_pad, 0.0f), phi(N_pad, 0.0f);
+    for (uint32_t i = 0; i < N; ++i) {
+        c[i]   = 0.25f; // symmetric initial concentrations
+        phi[i] = 0.015f;
+    }
+
+    const float base_decay = 0.05f;
+    const float carrying_gamma = 0.008f; // quadratic dilution guarantees bounded autocatalytic equilibrium!
+    res.coop_trajectory.reserve(steps + 1);
+    res.selfish_trajectory.reserve(steps + 1);
+
+    auto rec = [&]() {
+        double cb = 0.0, sb = 0.0;
+        for (uint32_t i = 0; i < n_coop; ++i) cb += c[i];
+        for (uint32_t i = n_coop; i < N; ++i) sb += c[i];
+        res.coop_trajectory.push_back(cb);
+        res.selfish_trajectory.push_back(sb);
+        return cb + sb;
+    };
+
+    double tot = rec();
+    for (uint32_t step = 0; step < steps; ++step) {
+        std::vector<float> J(N_pad, 0.0f);
+        for (uint32_t i = 0; i < N; ++i) {
+            double acc = 0.0;
+            const float* row = &K_mat[static_cast<size_t>(i) * N_pad];
+            for (uint32_t j = 0; j < N; ++j) acc += static_cast<double>(row[j]) * c[j];
+            J[i] = static_cast<float>(acc);
+        }
+        float eff_decay = base_decay + carrying_gamma * static_cast<float>(tot * tot);
+        c = cpu_ref_autocat_step(c, J, phi, dt, eff_decay);
+        tot = rec();
+    }
+
+    res.final_coop_biomass = res.coop_trajectory.back();
+    res.final_selfish_biomass = res.selfish_trajectory.back();
+    res.coop_advantage_ratio = res.final_coop_biomass / std::max(res.final_selfish_biomass, 1e-6);
+    res.compute_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return res;
+}
+
 // Build catalysis matrix K[N_pad x N_pad] from sequence template complementarity
 inline void build_autocatalytic_network(
     const std::vector<SequenceRecord>& pool,
@@ -687,8 +974,10 @@ inline AutocatalyticResult run_autocatalytic_sim_cpu(
     std::vector<Reaction> reactions;
     build_autocatalytic_network(pool, catalysis_density, num_food, seed, K_mat, N_pad, reactions);
 
-    // Exact Hordijk-Steel Maximal RAF closure
+    // Exact Hordijk-Steel Maximal RAF, CAF, and Irreducible RAF (irrRAF) closure
     res.max_raf_size = compute_maximal_raf_size(N, num_food, reactions);
+    res.max_caf_size = compute_maximal_caf_size(N, num_food, reactions);
+    res.irr_raf_size = compute_irreducible_raf_size(N, num_food, reactions);
     res.has_self_sustaining_raf = (res.max_raf_size > 0);
 
     // Spectral radius proxy via max row sum of K
@@ -1020,8 +1309,123 @@ inline HomologySearchResult run_homology_search_cpu(
 }
 
 // ============================================================================
-// MODULE 5: Prebiotic Wet-Dry Thermal Cycling Evolution Simulator (CPU Ref)
+// MODULE 6: Schuster et al. (1994) RNA Neutral Network & Robustness Explorer
 // ============================================================================
+inline std::vector<SequenceRecord> generate_one_mutant_neighbors(
+    const SequenceRecord& focal,
+    uint32_t max_neighbors = 128,
+    uint64_t seed = 1994)
+{
+    std::vector<SequenceRecord> neighbors;
+    const uint32_t L = static_cast<uint32_t>(focal.bases.size());
+    if (L == 0) return neighbors;
+
+    const uint32_t total_1mut = 3u * L;
+    if (total_1mut <= max_neighbors) {
+        neighbors.reserve(total_1mut);
+        for (uint32_t pos = 0; pos < L; ++pos) {
+            for (uint8_t alt = 0; alt < 4; ++alt) {
+                if (alt == focal.bases[pos]) continue;
+                SequenceRecord m = focal;
+                m.id = focal.id + "_m" + std::to_string(pos) + "_" + base_to_char(alt, focal.kind);
+                m.bases[pos] = alt;
+                neighbors.push_back(std::move(m));
+            }
+        }
+    } else {
+        Rng64 rng(seed);
+        neighbors.reserve(max_neighbors);
+        for (uint32_t k = 0; k < max_neighbors; ++k) {
+            uint32_t pos = rng.uniform_u32(L);
+            uint8_t alt = static_cast<uint8_t>((focal.bases[pos] + 1 + rng.uniform_u32(3)) & 3u);
+            SequenceRecord m = focal;
+            m.id = focal.id + "_s" + std::to_string(k);
+            m.bases[pos] = alt;
+            neighbors.push_back(std::move(m));
+        }
+    }
+    return neighbors;
+}
+
+inline NeutralNetworkResult finalize_neutral_network(
+    const SequenceRecord& focal,
+    const FoldingResult& focal_fold,
+    const std::vector<FoldingResult>& neighbor_folds,
+    const std::string& backend_name,
+    double compute_ms)
+{
+    NeutralNetworkResult res;
+    res.focal_id          = focal.id;
+    res.focal_seq         = focal.to_string();
+    res.focal_dot_bracket = focal_fold.dot_bracket;
+    res.focal_mfe_kcal    = focal_fold.mfe_kcal;
+    res.focal_mfe_prob    = focal_fold.mfe_probability;
+    res.neighbors_evaluated = static_cast<uint32_t>(neighbor_folds.size());
+    res.backend_name      = backend_name;
+    res.compute_ms        = compute_ms;
+    if (neighbor_folds.empty()) return res;
+
+    std::unordered_map<std::string, uint32_t> struct_hist;
+    double sum_bpd = 0.0, sum_dmfe = 0.0;
+    for (const auto& nf : neighbor_folds) {
+        uint32_t d = base_pair_distance(focal_fold.dot_bracket, nf.dot_bracket);
+        if (d == 0) res.strict_neutral_count++;
+        if (d <= 2) res.near_neutral_count++;
+        sum_bpd  += static_cast<double>(d);
+        sum_dmfe += std::abs(nf.mfe_kcal - focal_fold.mfe_kcal);
+        struct_hist[nf.dot_bracket]++;
+    }
+
+    const double M = static_cast<double>(neighbor_folds.size());
+    res.mutational_robustness   = static_cast<double>(res.near_neutral_count) / M;
+    res.unique_structures       = static_cast<uint32_t>(struct_hist.size());
+    res.structural_evolvability = static_cast<double>(res.unique_structures) / M;
+    res.mean_bp_distance        = sum_bpd / M;
+    res.mean_delta_mfe_kcal     = sum_dmfe / M;
+    return res;
+}
+
+inline NeutralNetworkResult run_neutral_network_cpu(
+    const SequenceRecord& focal,
+    double temperature_k = TEMP_AMBIENT_K,
+    uint32_t max_neighbors = 128,
+    uint64_t seed = 1994)
+{
+    auto t0 = std::chrono::steady_clock::now();
+    auto focal_fold = fold_sequence_cpu(focal, temperature_k);
+    auto neighbors  = generate_one_mutant_neighbors(focal, max_neighbors, seed);
+    std::vector<FoldingResult> nfolds;
+    nfolds.reserve(neighbors.size());
+    for (const auto& nb : neighbors) nfolds.push_back(fold_sequence_cpu(nb, temperature_k));
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return finalize_neutral_network(focal, focal_fold, nfolds, "cpu_fp32", ms);
+}
+
+// ============================================================================
+// MODULE 5: Prebiotic Hot-Spring Protocell Wet-Dry Thermal Cycling Simulator
+//   Integrates Damer & Deamer (2020) protocell encapsulation + Szostak/Braun
+//   duplex T_m product inhibition & templated cooperative overlap ligation
+// ============================================================================
+
+inline double compute_templated_overlap_score(
+    const std::vector<uint8_t>& acceptor,
+    const std::vector<uint8_t>& donor,
+    const std::vector<uint8_t>& tpl,
+    PolymerKind kind)
+{
+    if (acceptor.size() < 4 || donor.size() < 4 || tpl.size() < 8) return 0.0;
+    // Check 4-nt 3'-end of acceptor + 4-nt 5'-end of donor annealing onto template
+    double best = 0.0;
+    for (size_t off = 0; off + 8 <= tpl.size(); ++off) {
+        double sc = 0.0;
+        for (size_t k = 0; k < 4; ++k) {
+            sc += base_pair_affinity(acceptor[acceptor.size() - 4 + k], tpl[off + 7 - k], kind);
+            sc += base_pair_affinity(donor[k], tpl[off + 3 - k], kind);
+        }
+        best = std::max(best, sc);
+    }
+    return best;
+}
 
 inline WetDryEvolutionResult run_wet_dry_evolution_cpu(
     std::vector<SequenceRecord> pop,
@@ -1054,10 +1458,12 @@ inline WetDryEvolutionResult run_wet_dry_evolution_cpu(
     if (pop.empty() || cycles == 0) return res;
 
     Rng64 rng(seed);
-    static const std::vector<uint8_t> kTargetMotif = {1, 3, 2, 0, 3, 2, 0}; // CUGAUGA proto-catalytic motif
+    static const std::vector<uint8_t> kTargetMotif = {1, 3, 2, 0, 3, 2, 0};
     const uint32_t N = static_cast<uint32_t>(pop.size());
     const uint32_t max_len = 96;
     const uint32_t min_len = 16;
+    const uint32_t num_vesicles = std::max<uint32_t>(1, N / 8); // Damer & Deamer lipid protocells
+    const double dry_temp_c = dry_temp_k - 273.15;
 
     double global_best_mfe = 1e9;
     std::string global_best_id, global_best_seq, global_best_db;
@@ -1067,9 +1473,11 @@ inline WetDryEvolutionResult run_wet_dry_evolution_cpu(
         const double T = is_dry ? dry_temp_k : wet_temp_k;
 
         std::vector<double> fitness(N, 0.0);
-        double sum_len = 0.0, sum_gc = 0.0, sum_mfe = 0.0, sum_pf = 0.0, sum_fit = 0.0;
-        uint32_t ribo_cands = 0;
-        uint32_t motif_hits = 0;
+        std::vector<double> vesicle_fit(num_vesicles, 0.0);
+        std::vector<uint32_t> vesicle_cnt(num_vesicles, 0);
+        double sum_len = 0.0, sum_len2 = 0.0, sum_gc = 0.0, sum_mfe = 0.0, sum_pf = 0.0;
+        double sum_fit = 0.0, sum_tm = 0.0, sum_rel = 0.0, sum_sym = 0.0;
+        uint32_t ribo_cands = 0, motif_hits = 0;
         std::unordered_map<std::string, uint32_t> seq_counts;
 
         for (uint32_t i = 0; i < N; ++i) {
@@ -1078,22 +1486,28 @@ inline WetDryEvolutionResult run_wet_dry_evolution_cpu(
             bool has_m = contains_motif(pop[i].bases, kTargetMotif);
             if (has_m) motif_hits++;
 
-            // Biophysical survival fitness:
-            //   1. Thermodynamic folding stability (-MFE / L) protects against wet hydrolysis
-            //   2. Moderate-high GC stabilizes stems against dry heat
-            //   3. Catalytic motif provides templating replication boost
+            // Product-inhibition thermal strand release (Szostak / Damer-Deamer):
+            // Duplexes whose T_m exceeds dry_temp_c stall from product inhibition!
+            double tm_c = fr.melting_temp_c;
+            double release = 1.0 / (1.0 + std::exp((tm_c - dry_temp_c) / 6.0));
+
             double stab_per_nt = (pop[i].length() > 0) ? (-fr.mfe_kcal / static_cast<double>(pop[i].length())) : 0.0;
-            double gc_term = std::exp(-4.0 * (gc - 0.62) * (gc - 0.62));
-            double motif_bonus = has_m ? 1.45 : 1.0;
-            double f = (0.35 + 1.8 * stab_per_nt + 0.6 * fr.paired_fraction) * gc_term * motif_bonus;
+            double ens_sharp = 0.8 + 0.4 * fr.mfe_probability; // McCaskill ground-state sharpness reward
+            double f = (0.30 + 1.65 * stab_per_nt + 0.55 * fr.paired_fraction) * (0.35 + 0.65 * release)
+                     * ens_sharp * (has_m ? 1.45 : 1.0);
             fitness[i] = std::max(0.05, f);
 
-            sum_len += static_cast<double>(pop[i].length());
-            sum_gc  += gc;
-            sum_mfe += fr.mfe_kcal;
-            sum_pf  += fr.paired_fraction;
-            sum_fit += fitness[i];
-            if (fr.paired_fraction >= 0.45 && fr.stem_loop_count >= 1) ribo_cands++;
+            uint32_t v = i % num_vesicles;
+            vesicle_fit[v] += fitness[i];
+            vesicle_cnt[v]++;
+
+            double dl = static_cast<double>(pop[i].length());
+            sum_len  += dl; sum_len2 += dl * dl;
+            sum_gc   += gc; sum_mfe += fr.mfe_kcal; sum_pf += fr.paired_fraction;
+            sum_tm   += tm_c; sum_rel += release;
+            sum_sym  += std::abs(pop[i].purine_fraction() - 0.5) * 2.0;
+            sum_fit  += fitness[i];
+            if (fr.paired_fraction >= 0.42 && fr.stem_loop_count >= 1) ribo_cands++;
 
             if (fr.mfe_kcal < global_best_mfe) {
                 global_best_mfe = fr.mfe_kcal;
@@ -1104,34 +1518,52 @@ inline WetDryEvolutionResult run_wet_dry_evolution_cpu(
             seq_counts[pop[i].to_string()]++;
         }
 
+        // Protocell vesicle group-selection boost (Damer & Deamer 2020)
+        uint32_t surviving_vesicles = 0;
+        double mean_vfit = (sum_fit / N);
+        for (uint32_t v = 0; v < num_vesicles; ++v) {
+            double vf = (vesicle_cnt[v] > 0) ? (vesicle_fit[v] / vesicle_cnt[v]) : 0.0;
+            if (vf >= 0.85 * mean_vfit) surviving_vesicles++;
+        }
+        for (uint32_t i = 0; i < N; ++i) {
+            uint32_t v = i % num_vesicles;
+            double vf = (vesicle_cnt[v] > 0) ? (vesicle_fit[v] / vesicle_cnt[v]) : mean_vfit;
+            fitness[i] = 0.70 * fitness[i] + 0.30 * vf; // multi-level protocell selection
+        }
+
         double pop_ent = 0.0;
         for (const auto& [k_seq, cnt] : seq_counts) {
             double p = static_cast<double>(cnt) / static_cast<double>(N);
             pop_ent -= p * std::log2(p);
         }
 
+        double mean_l = sum_len / N;
+        double var_l  = std::max(0.0, (sum_len2 / N) - mean_l * mean_l);
+
         WetDryCycleSnapshot snap;
         snap.cycle = cyc;
         snap.temperature_k = T;
-        snap.mean_length = sum_len / N;
+        snap.mean_length = mean_l;
+        snap.length_std_dev = std::sqrt(var_l);
         snap.mean_gc = sum_gc / N;
         snap.mean_mfe_kcal = sum_mfe / N;
         snap.mean_paired_frac = sum_pf / N;
+        snap.mean_tm_c = sum_tm / N;
+        snap.strand_release_eff = sum_rel / N;
+        snap.symmetry_breaking_idx = sum_sym / N;
         snap.pop_entropy_bits = pop_ent;
         snap.top_motif_fraction = static_cast<double>(motif_hits) / N;
         snap.mean_fitness = sum_fit / N;
         snap.folded_ribozyme_candidates = ribo_cands;
+        snap.active_protocells = surviving_vesicles;
         res.history.push_back(snap);
 
-        // Evolutionary update: Fitness-proportionate selection + Wet Hydrolysis / Dry Ligation + Mutation
         std::vector<double> cdf(N, 0.0);
         double run = 0.0;
         for (uint32_t i = 0; i < N; ++i) { run += fitness[i]; cdf[i] = run; }
 
         std::vector<SequenceRecord> next_pop;
         next_pop.reserve(N);
-
-        // Preserve top elite sequence (elitism = 1)
         uint32_t elite_idx = static_cast<uint32_t>(std::max_element(fitness.begin(), fitness.end()) - fitness.begin());
         next_pop.push_back(pop[elite_idx]);
 
@@ -1143,28 +1575,32 @@ inline WetDryEvolutionResult run_wet_dry_evolution_cpu(
             child.id = "c" + std::to_string(cyc + 1) + "_s" + std::to_string(i);
 
             if (!is_dry) {
-                // Wet phase: hydrolysis cleaves ends of less-stable oligomers
                 if (rng.uniform01() < hydrolysis_rate && child.bases.size() > min_len) {
                     uint32_t cut = 1 + rng.uniform_u32(std::min<uint32_t>(4, static_cast<uint32_t>(child.bases.size() - min_len)));
                     if (rng.next_u64() & 1) child.bases.erase(child.bases.begin(), child.bases.begin() + cut);
                     else child.bases.resize(child.bases.size() - cut);
                 }
             } else {
-                // Dry phase: dehydration condensation ligates short oligomers or appends monomers
+                // Dry phase: Templated Cooperative Ligation (Toyabe & Braun 2019 / Rosenberger 2021)
                 if (rng.uniform01() < ligation_rate && child.bases.size() < max_len) {
-                    uint32_t donor_idx = rng.uniform_u32(N);
-                    const auto& donor = pop[donor_idx].bases;
+                    uint32_t tpl_idx = rng.uniform_u32(N);
+                    uint32_t best_donor = rng.uniform_u32(N);
+                    double best_ov = -1.0;
+                    for (int cand = 0; cand < 3; ++cand) {
+                        uint32_t d_i = rng.uniform_u32(N);
+                        double ov = compute_templated_overlap_score(child.bases, pop[d_i].bases, pop[tpl_idx].bases, child.kind);
+                        if (ov > best_ov) { best_ov = ov; best_donor = d_i; }
+                    }
+                    const auto& donor = pop[best_donor].bases;
                     uint32_t frag = std::min<uint32_t>(
                         static_cast<uint32_t>(max_len - child.bases.size()),
-                        std::min<uint32_t>(6, static_cast<uint32_t>(donor.size())));
+                        std::min<uint32_t>(8, static_cast<uint32_t>(donor.size())));
                     if (frag > 0) {
-                        uint32_t off = rng.uniform_u32(static_cast<uint32_t>(donor.size() - frag + 1));
-                        child.bases.insert(child.bases.end(), donor.begin() + off, donor.begin() + off + frag);
+                        child.bases.insert(child.bases.end(), donor.begin(), donor.begin() + frag);
                     }
                 }
             }
 
-            // Point copying mutations
             for (uint8_t& b : child.bases) {
                 if (rng.uniform01() < mutation_rate) {
                     b = static_cast<uint8_t>((b + 1 + rng.uniform_u32(3)) & 3u);

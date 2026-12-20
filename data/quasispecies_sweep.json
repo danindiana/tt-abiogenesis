@@ -5,7 +5,7 @@
   "master_superiority_sigma": 10.000000,
   "theoretical_error_threshold": 0.047971,
   "empirical_error_threshold": 0.042000,
-  "compute_ms": 1053.454653,
+  "compute_ms": 1047.598030,
   "curve": [
     {"mu": 0.000000, "master_fraction": 1.000000, "mean_fitness": 9.937500, "shannon_diversity": 0.000000, "mean_hamming": 0.000000, "error_catastrophe": false},
     {"mu": 0.007000, "master_fraction": 0.679076, "mean_fitness": 7.085693, "shannon_diversity": 3.410481, "mean_hamming": 1.935286, "error_catastrophe": false},

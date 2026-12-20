@@ -255,6 +255,68 @@ void test_kernel_reference_primitives() {
     expect(hm[0] == 0.0f && hm[1] == 0.0f && std::abs(hm[2] - 0.09f) < 1e-6f, "Kernel #4 CPU ref homology_filter exact");
 }
 
+void test_ten_paper_algorithms_adversarial() {
+    // 1. Turner 2004 nearest-neighbor stacking & thermal monotonicity
+    float gc_cg_298 = turner_stack_dg_kcal(2, 1, 298.15); // GC over CG
+    float gc_cg_353 = turner_stack_dg_kcal(2, 1, 353.15);
+    float au_ua_298 = turner_stack_dg_kcal(0, 3, 298.15); // AU over UA
+    float nan_stack = turner_stack_dg_kcal(2, 1, std::numeric_limits<double>::quiet_NaN());
+    expect(gc_cg_298 < au_ua_298 && gc_cg_298 < gc_cg_353 && std::isfinite(nan_stack),
+           "Turner 2004 stacking: GC/CG stabler than AU/UA, destabilizes with T, NaN-safe");
+
+    // 2. GNRA tetraloop bonus + McCaskill (1990) exact second-law bound (G_ens <= G_MFE)
+    auto gnra_seq = make_sequence_from_str("gnra_hp", "GGGGCCCGAAAGGGCCCC", PolymerKind::RNA);
+    auto fr_gnra = fold_sequence_cpu(gnra_seq, TEMP_AMBIENT_K);
+    verify_dot_bracket_valid(gnra_seq, fr_gnra);
+    expect(fr_gnra.ensemble_fe_kcal <= fr_gnra.mfe_kcal + 1e-6 &&
+           fr_gnra.mfe_probability > 0.0 && fr_gnra.mfe_probability <= 1.0 &&
+           std::isfinite(fr_gnra.ensemble_defect_kcal),
+           "McCaskill (1990) PF satisfies G_ens <= MFE and p_MFE in (0,1]");
+
+    // 3. Hordijk & Steel (2004) CAF vs RAF bootstrap gap + irrRAF minimal core
+    // Bootstrap cycle: 0+1->2 (cat 3), 1+2->3 (cat 2) => RAF=2, CAF=0 (no food catalyst!), irrRAF=2
+    std::vector<Reaction> boot = {
+        {0, 1, 2, {3}},
+        {1, 2, 3, {2}},
+        {0, 1, 4, {2}}, // redundant leaf reaction -> pruned in irrRAF!
+    };
+    uint32_t raf_b = compute_maximal_raf_size(6, 2, boot);
+    uint32_t caf_b = compute_maximal_caf_size(6, 2, boot);
+    uint32_t irr_b = compute_irreducible_raf_size(6, 2, boot);
+    expect(raf_b == 3 && caf_b == 0 && irr_b == 2,
+           "Hordijk-Steel (2004): bootstrap cycle gives maxRAF=3, maxCAF=0, irrRAF=2");
+
+    // 4. Vaidya et al. (2012) Cooperative vs Selfish race + degenerate zero-species guard
+    auto cr = run_coop_vs_selfish_cpu(16, 16, 120, 0.08f);
+    expect(cr.coop_advantage_ratio > 1.25 && std::isfinite(cr.final_coop_biomass),
+           "Vaidya (2012) cooperative network outcompetes selfish loops");
+    auto cr_deg = run_coop_vs_selfish_cpu(0, 0, 10, -5.0f);
+    expect(cr_deg.coop_trajectory.empty(), "Vaidya Coop-Race safe on degenerate N=0 and negative dt");
+
+    // 5. Schuster et al. (1994) base-pair distance & Neutral-Network invariants
+    expect(base_pair_distance("(((...)))", "(((...)))") == 0, "base_pair_distance identical == 0");
+    expect(base_pair_distance("(((...)))", "((.....))") == 1, "base_pair_distance 1-pair diff == 1");
+    auto nn = run_neutral_network_cpu(gnra_seq, TEMP_AMBIENT_K, 54, 1994);
+    expect(nn.neighbors_evaluated == 54 && nn.mutational_robustness >= 0.0 && nn.mutational_robustness <= 1.0 &&
+           nn.structural_evolvability > 0.0 && nn.structural_evolvability <= 1.0,
+           "Schuster (1994) Neutral-Net produces valid rho & eps in [0,1]");
+    auto nn_empty = run_neutral_network_cpu(make_sequence_from_str("e", ""), TEMP_AMBIENT_K, 10);
+    expect(nn_empty.neighbors_evaluated == 0, "Schuster Neutral-Net safe on empty sequence");
+
+    // 6. Damer & Deamer (2020) duplex T_m & protocell Wet-Dry metrics
+    expect(estimate_duplex_tm_c(0.80, 40) > estimate_duplex_tm_c(0.20, 40),
+           "Duplex melting T_m increases monotonically with GC content");
+    auto wd = run_wet_dry_evolution_cpu(generate_prebiotic_pool(24, 32), 8, 0.14, 0.16, 0.015);
+    bool wd_ok = (wd.history.size() == 8);
+    for (const auto& h : wd.history) {
+        if (h.strand_release_eff < 0.0 || h.strand_release_eff > 1.0 ||
+            h.length_std_dev < 0.0 || h.symmetry_breaking_idx < 0.0 || h.symmetry_breaking_idx > 1.0001) {
+            wd_ok = false;
+        }
+    }
+    expect(wd_ok, "Damer-Deamer (2020) WetDry protocell & Tm strand-release metrics valid");
+}
+
 } // namespace
 
 int main() {
@@ -265,6 +327,7 @@ int main() {
     test_autocatalytic_adversarial();
     test_homology_and_wetdry_adversarial();
     test_kernel_reference_primitives();
+    test_ten_paper_algorithms_adversarial();
     std::cout << "=== Summary: " << g_passed << " passed, " << g_failed << " failed ===\n";
     return (g_failed == 0) ? 0 : 1;
 }

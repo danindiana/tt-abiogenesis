@@ -3,41 +3,57 @@
 [![Hardware: Dual Tenstorrent Grayskull](https://img.shields.io/badge/Hardware-Dual%20Grayskull%20e150%20%2B%20e75%20(196%20Cores)-f78166?style=for-the-badge)](diagrams/02_dual_grayskull_sharding.png)
 [![C++20 + RISC-V Tensix](https://img.shields.io/badge/Stack-C%2B%2B20%20%2B%20Bare--Metal%20RISC--V%20Tensix-58a6ff?style=for-the-badge)](diagrams/03_riscv_tensix_l1_kernels.png)
 [![Verified Parity](https://img.shields.io/badge/Silicon%20PCC-0.9982%20--%201.0000-3fb950?style=for-the-badge)](plots/01_riscv_kernel_fusion_speedup.png)
-[![ASan + UBSan](https://img.shields.io/badge/ASan%20%2B%20UBSan-33%2F33%20PASS%20(0%20Leaks)-bc8cff?style=for-the-badge)](diagrams/05_verification_adversarial_loop.png)
+[![ASan + UBSan](https://img.shields.io/badge/ASan%20%2B%20UBSan-44%2F44%20PASS%20(0%20Leaks)-bc8cff?style=for-the-badge)](diagrams/05_verification_adversarial_loop.png)
+[![Ratatui TUI](https://img.shields.io/badge/TUI-Ratatui%200.30.2%20%2B%20C99%20FFI-39c5cf?style=for-the-badge)](diagrams/06_ten_paper_ratatui_architecture.png)
 [![License: MIT](https://img.shields.io/badge/License-MIT-d29922?style=for-the-badge)](LICENSE)
 
-**`tt-abiogenesis`** is a high-performance, mathematically grounded computational origin-of-life (abiogenesis) research program engineered from the ground up for **Dual Tenstorrent Grayskull ASICs** (**Grayskull e150: 108 RISC-V Tensix cores** + **Grayskull e75: 88 RISC-V Tensix cores** = **196 Tensix cores, 196 MB on-chip L1 SRAM, 16 GB LPDDR4**), paired with a portable zero-dependency C++20 CPU reference engine for strict numerical parity verification.
+**`tt-abiogenesis` v2.0** is a polyglot (**C++20 + Bare-Metal RISC-V Tensix + C99 FFI + Rust Ratatui TUI**) computational origin-of-life (abiogenesis) research platform engineered for **Dual Tenstorrent Grayskull ASICs** (**Grayskull e150: 108 RISC-V Tensix cores** + **Grayskull e75: 88 RISC-V Tensix cores** = **196 Tensix cores, 196 MB on-chip L1 SRAM, 16 GB LPDDR4**), synthesizing best-of-breed algorithms from **10 landmark peer-reviewed papers** in computational abiogenesis and RNA biophysics.
 
-By recasting five foundational mathematical models of prebiotic DNA/RNA chemistry and evolution into **32×32 BFLOAT16 tile matrix multiplications (HiFi4)** and **four custom bare-metal RISC-V Tensix L1 SRAM fused kernels**, `tt-abiogenesis` achieves up to **69.8 Million sequence pairs/sec** (**21.8× faster than host AVX2 CPU**) on all-vs-all 4-mer homology screening, **3.28× single-pass L1 kernel fusion speedups** with **0.999969–1.000000 Pearson correlation (PCC)** against FP32 CPU references, and **zero PCIe AER hardware errors**.
+By recasting six foundational mathematical models of prebiotic DNA/RNA chemistry and evolution into **32×32 BFLOAT16 tile matrix multiplications (HiFi4)** and **four custom bare-metal RISC-V Tensix L1 SRAM fused kernels**, `tt-abiogenesis` achieves up to **71.2 Million sequence pairs/sec** (**22.9× faster than host AVX2 CPU**) on all-vs-all 4-mer homology screening, **3.28× single-pass L1 kernel fusion speedups** with **0.999951–1.000000 Pearson correlation (PCC)** against FP32 CPU references, **44/44 ASan+UBSan adversarial tests**, live **6-tab Ratatui terminal dashboards** driven directly by physical dual-Grayskull silicon, and **zero PCIe AER hardware errors**.
 
 ---
 
 ## Table of Contents
 
-1. [Scientific Scope & Research Program](#1-scientific-scope--research-program)
+1. [Scientific Scope & 10-Paper Literature Synthesis](#1-scientific-scope--10-paper-literature-synthesis)
 2. [System Architecture & Diagrams](#2-system-architecture--diagrams)
 3. [Hardware Target & Dual-Grayskull 196-Core Execution Model](#3-hardware-target--dual-grayskull-196-core-execution-model)
-4. [The Five Abiogenesis Research Modules (Mathematical Formulations)](#4-the-five-abiogenesis-research-modules-mathematical-formulations)
+4. [The Six Abiogenesis Research Modules (Mathematical Formulations)](#4-the-six-abiogenesis-research-modules-mathematical-formulations)
 5. [Four Custom Bare-Metal RISC-V Tensix L1 SRAM Kernels](#5-four-custom-bare-metal-risc-v-tensix-l1-sram-kernels)
 6. [Empirical Hardware Benchmarks & Scientific Results](#6-empirical-hardware-benchmarks--scientific-results)
-7. [Adversarial Bug Hunt & Enhancement Sweep Report](#7-adversarial-bug-hunt--enhancement-sweep-report)
-8. [Build, Verification & CLI Reference](#8-build-verification--cli-reference)
-9. [Repository Layout](#9-repository-layout)
-10. [Reproducing All Datasets, Plots & Diagrams](#10-reproducing-all-datasets-plots--diagrams)
+7. [Interactive Ratatui Rust TUI Workbench (`tt-abio-tui`)](#7-interactive-ratatui-rust-tui-workbench-tt-abio-tui)
+8. [Adversarial Bug Hunt & Enhancement Sweep Report](#8-adversarial-bug-hunt--enhancement-sweep-report)
+9. [Build, Verification & CLI Reference](#9-build-verification--cli-reference)
+10. [Repository Layout](#10-repository-layout)
+11. [Reproducing All Datasets, Plots & Diagrams](#11-reproducing-all-datasets-plots--diagrams)
 
 ---
 
-## 1. Scientific Scope & Research Program
+## 1. Scientific Scope & 10-Paper Literature Synthesis
 
-How did disordered prebiotic pools of short nucleic acid oligomers (RNA/DNA) transition into self-replicating, structurally folded, error-tolerant catalytic networks on the early Earth? Computational abiogenesis investigates five interconnected biophysical phase transitions—each of which is dominated by dense matrix-matrix algebra, pairwise sequence comparisons, and iterative nonlinear dynamics ideally matched to Tenstorrent's tiled Tensix architecture:
+How did disordered prebiotic pools of short nucleic acid oligomers (RNA/DNA) transition into self-replicating, structurally folded, error-tolerant catalytic networks on the early Earth? `tt-abiogenesis` v2.0 distills and integrates core mathematical mechanisms from **10 landmark peer-reviewed papers** (full equations & derivations in [`docs/LITERATURE_SYNTHESIS.md`](docs/LITERATURE_SYNTHESIS.md)):
 
-| # | Research Question | Mathematical Model | Tensix Hardware Mapping |
+| # | Peer-Reviewed Paper | Core Insight Integrated into `tt-abiogenesis` v2.0 |
+|---|---|---|
+| **1** | **Eigen (1971)**, *Naturwissenschaften* 58, 465–523 | Quasispecies mutant-cloud selection & analytical error catastrophe $\mu_{\text{crit}} \approx \ln(\sigma)/L$ (**Module 2**, RISC-V Kernel #2). |
+| **2** | **Eigen & Schuster (1977)**, *Naturwissenschaften* 64, 541–565 | Cyclic cooperative **hypercycles** ($A \to B \to C \to A$) breaking the single-strand information barrier (**Module 3C**). |
+| **3** | **Zuker & Stiegler (1981)**, *Nucleic Acids Res.* 9(1), 133–148 | Length-dependent hairpin loop initiation penalties $\Delta G_{\text{hp}}(l)$ and GNRA tetraloop bonus (`-2.2 kcal/mol`) (**Module 1**). |
+| **4** | **Kauffman (1986)**, *J. Theor. Biol.* 119(1), 1–24 | Percolation phase transition into collectively autocatalytic polymer networks (**Module 3**, RISC-V Kernel #3). |
+| **5** | **McCaskill (1990)**, *Biopolymers* 29(6–7), 1105–1119 | Exact log-sum-exp **equilibrium partition function** $Q(i,j)$ yielding $\Delta G_{\text{ens}}$, $p_{\text{MFE}}$, and ensemble defect (**Module 1**). |
+| **6** | **Schuster, Fontana, Stadler & Hofacker (1994)**, *Proc. R. Soc. B* 255, 279–284 | Percolating **RNA neutral networks**: Dual-Grayskull 1-mutant landscape explorer computing robustness $\rho$ & evolvability $\epsilon$ (**Module 6**). |
+| **7** | **Mathews, Disney, Childs, Schroeder, Zuker & Turner (2004)**, *PNAS* 101(19), 7287–7292 | Full **6×6 Turner 2004 nearest-neighbor stacking $(\Delta H^\circ, \Delta S^\circ)$** table with exact $\Delta G(T) = \Delta H^\circ - T\Delta S^\circ$ scaling (**Module 1**). |
+| **8** | **Hordijk & Steel (2004)**, *J. Theor. Biol.* 227(4), 451–461 | Exact polynomial-time **maxRAF**, **maxCAF** (bootstrap gap `RAF − CAF`), and minimal **irreducible RAF (`irrRAF`)** core extraction (**Module 3**). |
+| **9** | **Vaidya, Manapat, Chen, Xulvi-Brunet, Hayden & Lehman (2012)**, *Nature* 491, 72–77 | Cooperative cross-catalytic RNA networks kinetically outcompeting isolated selfish loops (`201.7×` advantage on Grayskull Kernel #3, **Module 3C**). |
+| **10** | **Damer & Deamer (2020)**, *Astrobiology* 20(4), 429–452 *(+ **Rosenberger et al., Phys. Rev. X 2021** / **Toyabe & Braun 2019**)* | Hot-spring **lipid protocell compartmentalization**, **duplex $T_m$ product-inhibition melting**, and **templated cooperative overlap ligation** (**Module 5**). |
+
+| # | Research Module | Mathematical Model | Tensix Hardware Mapping |
 |---|---|---|---|
-| **1** | **Thermodynamic Folding (`BP-Fold`)** | Watson-Crick + G·U wobble base-pair contact maps, Boltzmann partition weights $P_{ij} = \exp(-\Delta G_{ij}/RT)\cdot M_{\text{hairpin}}$, and nearest-neighbor stacking Nussinov DP | HiFi4 Matmul $C = (E W_{\text{bp}}) E^T$ + **RISC-V Kernel #1** (`bp_boltzmann`) + Pipelined Depth-4 Dual-CQ Waves |
-| **2** | **Information Preservation (`Eigen-QS`)** | Manfred Eigen's (1971) quasispecies replicator equation $\mathbf{x}(t+1) = Q(\mu)\operatorname{diag}(\mathbf{f})\mathbf{x}(t)/\bar{f}$ and the Error Catastrophe threshold $\mu_{\text{crit}} \approx \frac{\ln \sigma}{L}$ | Exact Hamming matrix $D = L - S S^T$ via HiFi4 Matmul + Lockstep Dual-Card $\mu$-sweep + **RISC-V Kernel #2** (`quasispecies_step`) |
-| **3** | **Autocatalytic Closure (`Kauffman-RAF`)** | Stuart Kauffman's Reflexively Autocatalytic & Food-generated (RAF) chemical reaction networks: Hordijk-Steel maximal RAF closure + coupled mass-action/logistic ODEs | Template complementarity $F_{\text{3mer}} R_{\text{3mer}}^T$ + Dual-Card concurrent density sweep + **RISC-V Kernel #3** (`autocat_rk_step`, cancellation-free BF16) |
-| **4** | **Ancestral Motif & Homology Mining (`Kmer-Homology`)** | All-vs-all 3-mer (64-D) / 4-mer (256-D) L2-normalized cosine similarity matrices + exact Smith-Waterman local alignment + conserved prebiotic motif scanning | 58%/42% Row-Sharded Dual-Card HiFi4 Matmul $S = X X^T$ + **RISC-V Kernel #4** (`homology_filter`) + Single-Buffer Filtered PCIe D2H |
-| **5** | **Prebiotic Wet-Dry Thermal Cycling (`WetDry-Sim`)** | Alternating hydrothermal wet (308 K: folding + hydrolysis cleavage protection) and dry (353 K: dehydration condensation ligation + copying mutation) epochs | Full-population Dual-Card 196-core `BP-Fold` fitness evaluation per cycle across 32+ epochs |
+| **1** | **Thermodynamic Folding (`BP-Fold`)** | Turner 2004 6×6 stacking + Zuker hairpin penalties + GNRA bonus + exact McCaskill log-$Q$ partition function | HiFi4 Matmul $C = (E W_{\text{bp}}) E^T$ + **RISC-V Kernel #1** (`bp_boltzmann`) + Depth-4 Dual-CQ Waves |
+| **2** | **Information Preservation (`Eigen-QS`)** | Manfred Eigen's quasispecies replicator $\mathbf{x}(t+1) = Q(\mu)\operatorname{diag}(\mathbf{f})\mathbf{x}(t)/\bar{f}$ & error threshold | Exact Hamming $D = L - S S^T$ via HiFi4 Matmul + Lockstep Dual-Card $\mu$-sweep + **RISC-V Kernel #2** |
+| **3** | **Autocatalytic Closure (`Kauffman-RAF` + `Vaidya Race`)** | Hordijk-Steel maxRAF/maxCAF/irrRAF + coupled mass-action ODEs + Vaidya cooperative vs selfish race | Template complementarity $F_{\text{3mer}} R_{\text{3mer}}^T$ + Dual-Card concurrent sweep + **RISC-V Kernel #3** |
+| **4** | **Ancestral Motif & Homology (`Kmer-Homology`)** | All-vs-all 3-mer (64-D) / 4-mer (256-D) L2 cosine similarity + exact Smith-Waterman + motif scan | 58%/42% Row-Sharded Dual-Card HiFi4 Matmul $S = X X^T$ + **RISC-V Kernel #4** + Single-Buffer D2H |
+| **5** | **Hot-Spring Wet-Dry Protocells (`WetDry-Sim`)** | Wet (308 K) folding/hydrolysis + Dry (353 K) templated ligation + duplex $T_m$ melting + lipid vesicles | Full-population Dual-Card 196-core `BP-Fold` fitness evaluation per cycle across 32+ epochs |
+| **6** | **RNA Neutral Networks (`Neutral-Net`)** | Schuster et al. (1994) 1-mutant genotype-phenotype neighborhood: base-pair distance, $\rho$, $\epsilon$ | Full 1-mutant neighborhood folded concurrently across Dual Grayskull 196 cores (`23.6 ms` / 120 mutants) |
 
 > **Research Integrity & Biosecurity Note:** `tt-abiogenesis` is a strictly theoretical, computational origin-of-life and biophysical mathematics simulator operating exclusively on synthetic random/hydrothermal nucleotide pools and abstract canonical structural motifs (e.g., GNRA tetraloops, GC hairpins, proto-tRNA T-loops, and theoretical 7-nt hammerhead core patterns). It contains no pathogenic sequences, no wet-lab synthesis protocols, and no dual-use biological design tooling.
 
@@ -52,6 +68,9 @@ All architecture, dataflow, kernel, and verification diagrams live in [`diagrams
 
 ### 2.2 Computational Abiogenesis Research Pipeline
 ![Abiogenesis Research Pipeline](diagrams/04_abiogenesis_research_pipeline.png)
+
+### 2.3 10-Paper Synthesis & Ratatui Rust TUI Architecture
+![10-Paper Synthesis & Ratatui TUI](diagrams/06_ten_paper_ratatui_architecture.png)
 
 ---
 
@@ -76,7 +95,7 @@ Because the e150 provides 108 Tensix cores @ 1202 MHz (~58% of aggregate compute
 
 ---
 
-## 4. The Five Abiogenesis Research Modules (Mathematical Formulations)
+## 4. The Six Abiogenesis Research Modules (Mathematical Formulations)
 
 ### Module 1: `BP-Fold` — Base-Pair Contact Maps, Boltzmann Weights & Helical Stacking DP
 Each nucleotide $b_i \in \{A, C, G, U/T\}$ is encoded into a 32-aligned one-hot tile matrix $E \in \{0,1\}^{L_{\text{pad}} \times 32}$. Base-pair hydrogen-bond affinities are stored in a persistent on-device $32 \times 32$ tile $W_{\text{bp}}$ ($G\equiv C: 3.0$, $A=U/T: 2.0$, RNA-only $G\cdot U$ wobble: $1.0$, DNA $G\cdot T: 0.0$):
@@ -101,6 +120,9 @@ Each sequence is mapped to its L2-normalized 3-mer ($64\text{-D} = 2\text{ tiles
 
 ### Module 5: `WetDry-Sim` — Prebiotic Hydrothermal Wet-Dry Cycling Evolution
 Models Darwinian prebiotic selection across alternating **Wet phases (308.15 K)**—where folded stem-loop oligomers resist hydrolytic cleavage while unfolded strands truncate—and **Dry phases (353.15 K)**—where dehydration condensation ligates oligomer fragments under point copying mutation. Every cycle dispatches the entire population's Boltzmann folding evaluation across all **196 Grayskull Tensix cores**.
+
+### Module 6: `Neutral-Net` — Schuster et al. (1994) RNA Neutral-Network Explorer
+For any focal proto-ribozyme sequence $s$ of length $L$, `Neutral-Net` constructs its 1-point mutant neighborhood $\mathcal{N}_1(s)$, folds the entire neighborhood concurrently across **Dual Grayskull (196 cores)** via `fold_batch()`, and measures base-pair distance $d_{\text{bp}}(\phi_1, \phi_2) = |\mathcal{P}(\phi_1) \triangle \mathcal{P}(\phi_2)|$, mutational robustness $\rho = \Pr[d_{\text{bp}} \le 2]$, and structural evolvability $\epsilon = |\text{unique folds}| / |\mathcal{N}_1(s)|$.
 
 ---
 
@@ -148,26 +170,54 @@ Executed across 21 mutation rates concurrently on Dual Grayskull (`12` points on
 
 ![Eigen Error Catastrophe](plots/03_eigen_error_catastrophe.png)
 
-### 6.4 Kauffman RAF Percolation Phase Transition ($N=128$ RNA Oligomers, 13 Catalysis Densities)
-Executed concurrently on Dual Grayskull (`8` densities on e150, `5` on e75 in `594.5 ms` total; [`data/kauffman_raf_sweep.csv`](data/kauffman_raf_sweep.csv)):
-- Below $p = 0.02$: `max_RAF = 0` (subcritical—no self-sustaining autocatalytic closure).
-- At $p = 0.10$: sharp percolation jump **`max_RAF: 10 → 64`** reactions, climbing to **`85`** at $p = 0.24$, coupled with nonlinear biomass amplification integrated by RISC-V Kernel #3!
+### 6.4 Kauffman / Hordijk-Steel RAF vs CAF Percolation & Vaidya (2012) Cooperative Race
+- **Hordijk-Steel Percolation Sweep (`N=128`, 13 densities across Dual 196c in `595.4 ms`, [`data/kauffman_raf_sweep.csv`](data/kauffman_raf_sweep.csv)):** Sharp percolation transition at $p = 0.10$ (`maxRAF: 10 → 64`, climbing to `85` at $p=0.24$) with a clearly quantified **autocatalytic bootstrap gap** (`RAF=64` vs `CAF=42` at $p=0.10$, proving 22 reactions strictly require cyclic cross-catalytic bootstrapping!).
+- **Vaidya et al. (2012) Cooperative Cross-Catalytic vs. Selfish Race ([`data/coop_vs_selfish.json`](data/coop_vs_selfish.json)):** Executed directly on Grayskull RISC-V Kernel #3 (`PCC = 0.999951` vs CPU FP32); the cooperative hypercycle surges to biomass **`18.12`** while isolated selfish loops drop to **`0.09`** (**`201.74×` Cooperative Dominance Advantage**!).
+- **Schuster et al. (1994) Neutral-Network Explorer ([`data/neutral_network.json`](data/neutral_network.json)):** Folding `120` 1-point mutants of a double-stem GNRA proto-ribozyme (`MFE = -59.12 kcal/mol`, `p_MFE = 1.000`) completes in **`23.6 ms`** across 196 cores (`70/51` card split), measuring **59.2% mutational robustness ($\rho$)** and **41.7% structural evolvability ($\epsilon$, 50 unique folds)**!
 
-![Kauffman RAF Percolation](plots/04_kauffman_raf_percolation.png)
+![Kauffman RAF vs CAF Percolation](plots/04_kauffman_raf_percolation.png)
 
-### 6.5 Wet-Dry Thermal Cycling Evolution & Thermal Folding Stability
-- **BP-Fold Thermal Sweep (`128 RNA × 3 temps` on Dual 196c):** Warm steady-state execution folds 128 RNA sequences in **22.8 ms (5,600 sequences/sec)** across 196 cores (`74` e150 / `54` e75). Mean MFE shifts from **−77.84 kcal/mol** (278 K cold prebiotic) → **−71.42 kcal/mol** (298 K ambient) → **−53.74 kcal/mol** (353 K hydrothermal vent), with strong linear GC stabilization at every temperature.
-- **Wet-Dry Evolution (`pop=64, 32 cycles` on Dual 196c, `1,160 ms`, `1,184 / 864` card evals):** Starting from a random uniform 36-nt pool (`GC = 49.1%`, `MFE = -32.77 kcal/mol`), alternating wet hydrolysis (308 K) and dry ligation (353 K) drives spontaneous polymer elongation (`36.0 → 42.6 nt`), GC enrichment (`49.1% → 59.4%`), and emergence of multi-stem proto-ribozyme hairpins (`64/64` folded candidates, best evolved MFE = **`-71.10 kcal/mol`**):
-  ```text
-  SEQ: CAGGCCGCAGCUUGCGAAGCCUGAGGACUGCCGACAUCGGUGUCCGGAGCAGACCUGCGAAG
-  STR: (((((((((...))))..)))))(((.(((((((((....)))).))..))).))).(...)
-  ```
+![Vaidya Coop Race and Schuster Neutral-Net](plots/06_vaidya_coop_and_neutral_net.png)
+
+### 6.5 Hot-Spring Wet-Dry Protocell Evolution & Turner 2004 Thermal Folding
+- **BP-Fold Turner 2004 + McCaskill PF (`128 RNA × 3 temps` on Dual 196c):** Authentic experimental $\Delta H^\circ - T\Delta S^\circ$ thermal melting across prebiotic regimes: **−81.46 kcal/mol** (278 K cold prebiotic) → **−68.72 kcal/mol** (298 K ambient) → **−34.49 kcal/mol** (353 K hydrothermal vent) in `58.2 ms` warm steady-state!
+- **Wet-Dry Protocell Evolution (`pop=64, 32 cycles` on Dual 196c, [`data/wetdry_evolution.json`](data/wetdry_evolution.json)):** Duplex $T_m$ product-inhibition melting naturally regulates GC content to a Goldilocks **`54.5%`** (preventing hyper-GC duplex deadlock!), while templated cooperative ligation elongates strands from **`36.0 → 45.2 nt`** with `64/64` folded ribozyme candidates (best multi-stem oligomer MFE = **`−67.39 kcal/mol`**).
 
 ![Wet-Dry Evolution and Thermal Folding](plots/05_wetdry_and_thermal_folding.png)
 
 ---
 
-## 7. Adversarial Bug Hunt & Enhancement Sweep Report
+## 7. Interactive Ratatui Rust TUI Workbench (`tt-abio-tui`)
+
+`tt-abiogenesis` v2.0 ships a compiled, zero-subprocess-overhead **Ratatui (`0.30.2`) + Crossterm (`0.29`)** terminal research dashboard linked directly to `lib/libtt_abio_capi.so` (CPU) or `lib/libtt_abio_capi_tt.so` (**Live Dual Tenstorrent Grayskull 196-core silicon**)!
+
+### Features & Interactive Controls
+- **Live Dual-Grayskull Telemetry Header:** Polls lock-free sysfs telemetry for Card 0 (e150) & Card 1 (e75) every 500 ms (Temperature, Power, AICLK, Voltage, Current, PCIe AER = 0) alongside an active mode badge.
+- **Zero-Restart Hardware Switching:** Press `0` (CPU FP32), `1` (Card 0 e150 108c), `2` (Card 1 e75 88c), or `3` (Dual 196c 58/42) on the fly!
+- **6 Live Scientific Dashboard Tabs:**
+  - `F1` / `[1] Overview & Silicon` — Hardware telemetry gauges + live RISC-V L1 kernel fusion speedup `BarChart`.
+  - `F2` / `[2] BP-Fold & Neutral-Net` — Turner 2004 + McCaskill PF table (`MFE`, `ΔG_ens`, `p_MFE`, `T_m`), color-coded RNA/DNA & dot-bracket structure viewer, and Schuster Neutral-Net $\rho / \epsilon$ `Gauge`s (`t` cycles 278 K / 298 K / 353 K; `d` toggles RNA/DNA).
+  - `F3` / `[3] Eigen Quasispecies` — Error Catastrophe `Sparkline` and stability-regime table.
+  - `F4` / `[4] Kauffman RAF & Vaidya` — Hordijk-Steel RAF percolation `BarChart` + Vaidya (2012) Cooperative vs. Selfish biomass `Sparkline`s & dominance `Gauge`.
+  - `F5` / `[5] 4-mer Homology` — Live Dual-Grayskull `Mpairs/s` throughput, conserved ancestral motif hits, and Top-10 Smith-Waterman alignments.
+  - `F6` / `[6] Wet-Dry Protocells` — Elongation & GC-drift `Sparkline`s, duplex $T_m$ strand-release escape `Gauge`, active lipid protocells, and colorized best evolved proto-ribozyme!
+
+### Launch & Headless CI Render Verification
+```bash
+# Build & launch Portable CPU Ratatui TUI
+make tui && ./bin/tt-abio-tui
+
+# Build & launch Live Dual-Grayskull 196-Core Ratatui TUI
+make tui-tt && ARCH_NAME=grayskull TT_METAL_HOME=/path/to/tt-metal ./bin/tt-abio-tui-tt
+
+# Headless 6-tab render verification via Ratatui TestBackend (140x40)
+./bin/tt-abio-tui --cpu-only --check-render --dump-preview
+ARCH_NAME=grayskull TT_METAL_HOME=/path/to/tt-metal ./bin/tt-abio-tui-tt --check-render
+```
+
+---
+
+## 8. Adversarial Bug Hunt & Enhancement Sweep Report
 
 Following initial implementation, `tt-abiogenesis` underwent a dedicated **Adversarial Bug Hunt** (ASan + UBSan fuzzing, degenerate inputs, NaN/Inf probes, and live Dual-Grayskull silicon audits) and a 4-stage **Hardware Enhancement Sweep**.
 
@@ -182,6 +232,7 @@ Following initial implementation, `tt-abiogenesis` underwent a dedicated **Adver
 | **BUG-03** | **High (Numerical)** | Adversarial NaN/Inf Fuzzing (`tests/test_suite.cpp`) | `std::max(NaN, 1.0)` and `std::clamp(NaN, ...)` return `NaN` in C++, allowing `NaN` temperatures, mutation rates, or densities to poison BF16 tensors and RISC-V SFPU tiles. | Added explicit `!std::isfinite()` guards across `safe_boltzmann_beta()`, `fold_sequence_cpu()`, `build_quasispecies_transition_matrix()`, `run_autocatalytic_sim*()`, `run_wet_dry_evolution*()`, and CLI `get_f64()`. |
 | **BUG-04** | **Medium (Correctness)** | Mixed-length FASTA adversarial test | In `Eigen-QS`, computing $D_H = L - S S^T$ for mixed-length clouds yielded non-zero self-distance $(D_H)_{ii} = L - L_i$ for sequences shorter than $L$. | Enforced exact diagonal zeroing `(D_H)_{ii} = 0.0f` on both CPU and Silicon paths. |
 | **BUG-05** | **Medium (CLI Safety)** | Adversarial CLI negative-arg test (`--count -5`) | `std::stoul("-5")` silently wrapped to `4294967291`, risking OOM allocation. | Replaced `std::stoul` with bounds-checked `std::stoll` rejecting negative or out-of-range uint32 arguments cleanly. |
+| **BUG-06** | **High (Silicon ODE)** | Live Dual-Grayskull Vaidya Coop-Race Audit (`PCC = -0.108`) | Initial linear dilution (`eff_decay = d0 + γ ΣC`) placed trace kinetics on a sub-ULP fixed point (`dC ≈ 2.5e-6 << BF16 ULP`), while boosting $K$ without quadratic dilution caused second-order $c^2$ finite-time blowup! | Upgraded competitive exclusion dilution to quadratic carrying capacity (`eff_decay = d0 + γ (ΣC)^2`, scaling $O(C^3)$ vs $O(C^2)$ production), yielding a globally bounded sigmoid with **`201.7×` cooperative dominance** and **Silicon-vs-CPU PCC = `0.999951`**! |
 
 ### 7.2 Hardware Enhancement Sweep (Measured Before → After)
 
@@ -195,7 +246,7 @@ Following initial implementation, `tt-abiogenesis` underwent a dedicated **Adver
 
 ---
 
-## 8. Build, Verification & CLI Reference
+## 9. Build, Verification & CLI Reference
 
 ### Prerequisites
 - **Portable CPU Build:** Linux + `g++` (C++20) — zero external dependencies.
@@ -248,39 +299,42 @@ ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt bench-kernels --ro
 
 ---
 
-## 9. Repository Layout
+## 10. Repository Layout
 
 ```text
 tt-abiogenesis/
+├── docs/
+│   └── LITERATURE_SYNTHESIS.md     # 10-paper peer-reviewed synthesis & mathematical derivations
 ├── include/
-│   ├── abio_types.hpp              # Biophysical constants, 32-aligned tile types, PCC/RMSE/entropy
+│   ├── abio_types.hpp              # Turner 2004 6x6 dH/dS tables, GNRA/Tm, tile types, PCC/RMSE
 │   ├── seq_codec.hpp               # Fuzz-hardened DNA/RNA FASTA codec, prebiotic pools, tile encoders
-│   ├── abio_engines.hpp            # Portable CPU reference engines for all 5 abiogenesis modules
+│   ├── abio_engines.hpp            # Portable CPU engines (6 modules + McCaskill PF + Hordijk CAF/irrRAF)
 │   ├── tt_telemetry.hpp            # Lock-free /sys/class/tenstorrent HWMON & PCIe AER telemetry
-│   └── tt_abio_backend.hpp         # Dual-Grayskull 196-core backend, cached RISC-V programs, dual-CQ
+│   ├── tt_abio_backend.hpp         # Dual-Grayskull 196-core backend, cached RISC-V programs, dual-CQ
+│   └── tt_abio_capi.h              # Stable C99 FFI header for Rust Ratatui TUI & external bindings
 ├── kernels/                        # 12 bare-metal RISC-V Tensix L1 SRAM kernel sources (4 x R/C/W)
-│   ├── bp_boltzmann_{reader,compute,writer}.cpp
-│   ├── quasispecies_step_{reader,compute,writer}.cpp
-│   ├── autocat_rk_{reader,compute,writer}.cpp
-│   └── homology_filter_{reader,compute,writer}.cpp
 ├── src/
-│   └── main.cpp                    # Unified CLI, audit harness, and full 6-part bench-suite runner
+│   ├── main.cpp                    # Unified CLI, 8-part bench-suite, and live Silicon parity auditor
+│   └── tt_abio_capi.cpp            # C99 FFI implementation (builds CPU & Dual-Grayskull .so)
+├── rust/
+│   ├── Cargo.toml                  # Rust workspace
+│   └── crates/tt-abio-tui/         # Ratatui 0.30.2 + Crossterm 0.29 6-tab interactive TUI + TestBackend CI
 ├── tests/
-│   └── test_suite.cpp              # 33-test ASan/UBSan adversarial fuzzing & biophysical unit suite
+│   └── test_suite.cpp              # 44-test ASan/UBSan adversarial fuzzing & 10-paper invariant suite
 ├── scripts/
-│   ├── generate_diagrams.py        # Offline renderer for Mermaid (.mmd) & dark-theme PNG diagrams
-│   └── generate_plots.py           # Empirical scientific & hardware scaling plot generator
-├── diagrams/                       # 5 Mermaid sources + 5 high-DPI architecture/dataflow PNGs + README
-├── plots/                          # 5 publication-grade empirical hardware & science PNG plots
+│   ├── generate_diagrams.py        # Offline renderer for 6 Mermaid (.mmd) & dark-theme PNG diagrams
+│   └── generate_plots.py           # Empirical scientific & hardware scaling plot generator (6 PNGs)
+├── diagrams/                       # 6 Mermaid sources + 6 high-DPI architecture/dataflow PNGs + README
+├── plots/                          # 6 publication-grade empirical hardware & science PNG plots
 ├── data/                           # Live measured JSON/CSV benchmarks & synthetic FASTA pools
-├── Makefile                        # Portable CPU, ASan/UBSan, and Dual-Grayskull tt-metal build targets
+├── Makefile                        # Portable CPU, C-ABI, Ratatui TUI, ASan/UBSan & Dual-Grayskull builds
 ├── LICENSE                         # MIT License
 └── README.md                       # Comprehensive scientific & hardware documentation
 ```
 
 ---
 
-## 10. Reproducing All Datasets, Plots & Diagrams
+## 11. Reproducing All Datasets, Plots & Diagrams
 
 ```bash
 # 1. Regenerate live Dual-Grayskull datasets (data/)

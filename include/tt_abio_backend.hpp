@@ -206,6 +206,30 @@ public:
         return r;
     }
 
+    CoopVsSelfishResult run_coop_vs_selfish(
+        uint32_t n_coop = 16,
+        uint32_t n_self = 16,
+        uint32_t steps = 120,
+        float dt = 0.08f,
+        DualRunTelemetry* tel = nullptr)
+    {
+        auto r = run_coop_vs_selfish_cpu(n_coop, n_self, steps, dt);
+        if (tel) { tel->mode_name = r.backend_name; tel->total_ms = r.compute_ms; }
+        return r;
+    }
+
+    NeutralNetworkResult run_neutral_network(
+        const SequenceRecord& focal,
+        double temperature_k = TEMP_AMBIENT_K,
+        uint32_t max_neighbors = 128,
+        uint64_t seed = 1994,
+        DualRunTelemetry* tel = nullptr)
+    {
+        auto r = run_neutral_network_cpu(focal, temperature_k, max_neighbors, seed);
+        if (tel) { tel->mode_name = r.backend_name; tel->total_ms = r.compute_ms; }
+        return r;
+    }
+
     std::vector<KernelBenchResult> benchmark_custom_kernels(uint32_t = 512, uint32_t = 512) { return {}; }
 };
 
@@ -954,6 +978,8 @@ public:
         build_autocatalytic_network(pool, catalysis_density, num_food, seed, K_mat, N_pad, reactions);
 
         res.max_raf_size = compute_maximal_raf_size(N, num_food, reactions);
+        res.max_caf_size = compute_maximal_caf_size(N, num_food, reactions);
+        res.irr_raf_size = compute_irreducible_raf_size(N, num_food, reactions);
         res.has_self_sustaining_raf = (res.max_raf_size > 0);
 
         double max_row = 0.0;
@@ -1209,6 +1235,8 @@ public:
             std::vector<Reaction> rxns;
             build_autocatalytic_network(pool, p, num_food, seed, K_mat, dummy_np, rxns);
             st.res.max_raf_size = compute_maximal_raf_size(N, num_food, rxns);
+            st.res.max_caf_size = compute_maximal_caf_size(N, num_food, rxns);
+            st.res.irr_raf_size = compute_irreducible_raf_size(N, num_food, rxns);
             st.res.has_self_sustaining_raf = (st.res.max_raf_size > 0);
             double max_row = 0.0;
             for (uint32_t i = 0; i < N; ++i) {
@@ -1344,6 +1372,8 @@ public:
         static const std::vector<uint8_t> kTargetMotif = {1, 3, 2, 0, 3, 2, 0};
         const uint32_t N = static_cast<uint32_t>(pop.size());
         const uint32_t max_len = 96, min_len = 16;
+        const uint32_t num_vesicles = std::max<uint32_t>(1, N / 8);
+        const double dry_temp_c = dry_temp_k - 273.15;
         double global_best_mfe = 1e9;
         std::string global_best_id, global_best_seq, global_best_db;
         double sil_accum_ms = 0.0;
@@ -1359,7 +1389,10 @@ public:
             if (tel) { tel->items_card0 += ftel.items_card0; tel->items_card1 += ftel.items_card1; }
 
             std::vector<double> fitness(N, 0.0);
-            double sum_len = 0.0, sum_gc = 0.0, sum_mfe = 0.0, sum_pf = 0.0, sum_fit = 0.0;
+            std::vector<double> vesicle_fit(num_vesicles, 0.0);
+            std::vector<uint32_t> vesicle_cnt(num_vesicles, 0);
+            double sum_len = 0.0, sum_len2 = 0.0, sum_gc = 0.0, sum_mfe = 0.0, sum_pf = 0.0;
+            double sum_fit = 0.0, sum_tm = 0.0, sum_rel = 0.0, sum_sym = 0.0;
             uint32_t ribo_cands = 0, motif_hits = 0;
             std::unordered_map<std::string, uint32_t> seq_counts;
 
@@ -1368,14 +1401,26 @@ public:
                 double gc = pop[i].gc_content();
                 bool has_m = contains_motif(pop[i].bases, kTargetMotif);
                 if (has_m) motif_hits++;
+
+                double tm_c = fr.melting_temp_c;
+                double release = 1.0 / (1.0 + std::exp((tm_c - dry_temp_c) / 6.0));
                 double stab_per_nt = (pop[i].length() > 0) ? (-fr.mfe_kcal / static_cast<double>(pop[i].length())) : 0.0;
-                double gc_term = std::exp(-4.0 * (gc - 0.62) * (gc - 0.62));
-                double f = (0.35 + 1.8 * stab_per_nt + 0.6 * fr.paired_fraction) * gc_term * (has_m ? 1.45 : 1.0);
+                double ens_sharp = 0.8 + 0.4 * fr.mfe_probability;
+                double f = (0.30 + 1.65 * stab_per_nt + 0.55 * fr.paired_fraction) * (0.35 + 0.65 * release)
+                         * ens_sharp * (has_m ? 1.45 : 1.0);
                 fitness[i] = std::max(0.05, f);
 
-                sum_len += static_cast<double>(pop[i].length());
-                sum_gc  += gc; sum_mfe += fr.mfe_kcal; sum_pf += fr.paired_fraction; sum_fit += fitness[i];
-                if (fr.paired_fraction >= 0.45 && fr.stem_loop_count >= 1) ribo_cands++;
+                uint32_t v = i % num_vesicles;
+                vesicle_fit[v] += fitness[i];
+                vesicle_cnt[v]++;
+
+                double dl = static_cast<double>(pop[i].length());
+                sum_len  += dl; sum_len2 += dl * dl;
+                sum_gc   += gc; sum_mfe += fr.mfe_kcal; sum_pf += fr.paired_fraction;
+                sum_tm   += tm_c; sum_rel += release;
+                sum_sym  += std::abs(pop[i].purine_fraction() - 0.5) * 2.0;
+                sum_fit  += fitness[i];
+                if (fr.paired_fraction >= 0.42 && fr.stem_loop_count >= 1) ribo_cands++;
                 if (fr.mfe_kcal < global_best_mfe) {
                     global_best_mfe = fr.mfe_kcal;
                     global_best_id = pop[i].id; global_best_seq = pop[i].to_string(); global_best_db = fr.dot_bracket;
@@ -1383,13 +1428,29 @@ public:
                 seq_counts[pop[i].to_string()]++;
             }
 
+            uint32_t surviving_vesicles = 0;
+            double mean_vfit = (sum_fit / N);
+            for (uint32_t v = 0; v < num_vesicles; ++v) {
+                double vf = (vesicle_cnt[v] > 0) ? (vesicle_fit[v] / vesicle_cnt[v]) : 0.0;
+                if (vf >= 0.85 * mean_vfit) surviving_vesicles++;
+            }
+            for (uint32_t i = 0; i < N; ++i) {
+                uint32_t v = i % num_vesicles;
+                double vf = (vesicle_cnt[v] > 0) ? (vesicle_fit[v] / vesicle_cnt[v]) : mean_vfit;
+                fitness[i] = 0.70 * fitness[i] + 0.30 * vf;
+            }
+
             double pop_ent = 0.0;
             for (const auto& [ks, cnt] : seq_counts) {
                 double p = static_cast<double>(cnt) / static_cast<double>(N);
                 pop_ent -= p * std::log2(p);
             }
-            res.history.push_back({cyc, T, sum_len / N, sum_gc / N, sum_mfe / N, sum_pf / N,
-                                   pop_ent, static_cast<double>(motif_hits) / N, sum_fit / N, ribo_cands});
+            double mean_l = sum_len / N;
+            double var_l  = std::max(0.0, (sum_len2 / N) - mean_l * mean_l);
+            res.history.push_back({cyc, T, mean_l, std::sqrt(var_l), sum_gc / N, sum_mfe / N, sum_pf / N,
+                                   sum_tm / N, sum_rel / N, sum_sym / N,
+                                   pop_ent, static_cast<double>(motif_hits) / N, sum_fit / N,
+                                   ribo_cands, surviving_vesicles});
 
             std::vector<double> cdf(N, 0.0);
             double run = 0.0;
@@ -1415,14 +1476,20 @@ public:
                     }
                 } else {
                     if (rng.uniform01() < ligation_rate && child.bases.size() < max_len) {
-                        uint32_t didx = rng.uniform_u32(N);
-                        const auto& donor = pop[didx].bases;
+                        uint32_t tpl_idx = rng.uniform_u32(N);
+                        uint32_t best_donor = rng.uniform_u32(N);
+                        double best_ov = -1.0;
+                        for (int cand = 0; cand < 3; ++cand) {
+                            uint32_t d_i = rng.uniform_u32(N);
+                            double ov = compute_templated_overlap_score(child.bases, pop[d_i].bases, pop[tpl_idx].bases, child.kind);
+                            if (ov > best_ov) { best_ov = ov; best_donor = d_i; }
+                        }
+                        const auto& donor = pop[best_donor].bases;
                         uint32_t frag = std::min<uint32_t>(
                             static_cast<uint32_t>(max_len - child.bases.size()),
-                            std::min<uint32_t>(6, static_cast<uint32_t>(donor.size())));
+                            std::min<uint32_t>(8, static_cast<uint32_t>(donor.size())));
                         if (frag > 0) {
-                            uint32_t off = rng.uniform_u32(static_cast<uint32_t>(donor.size() - frag + 1));
-                            child.bases.insert(child.bases.end(), donor.begin() + off, donor.begin() + off + frag);
+                            child.bases.insert(child.bases.end(), donor.begin(), donor.begin() + frag);
                         }
                     }
                 }
@@ -1440,6 +1507,123 @@ public:
         res.compute_ms = ms_since(t0);
         if (tel) { tel->mode_name = res.backend_name; tel->silicon_ms = sil_accum_ms; tel->total_ms = res.compute_ms; }
         return res;
+    }
+
+    // ========================================================================
+    // MODULE 3C (SILICON): Eigen-Schuster (1977) + Vaidya et al. (2012, Nature)
+    // Cooperative Cross-Catalytic Network vs Selfish Loops on RISC-V Kernel #3
+    // ========================================================================
+    CoopVsSelfishResult run_coop_vs_selfish(
+        uint32_t n_coop = 16,
+        uint32_t n_self = 16,
+        uint32_t steps = 120,
+        float dt = 0.08f,
+        DualRunTelemetry* tel = nullptr)
+    {
+        auto t0 = Clock::now();
+        if (!ready_ || active_mode_ == CardSelectMode::CpuOnly || (n_coop + n_self) == 0) {
+            auto r = run_coop_vs_selfish_cpu(n_coop, n_self, steps, dt);
+            if (tel) { tel->mode_name = r.backend_name; tel->total_ms = r.compute_ms; }
+            return r;
+        }
+        if (!std::isfinite(dt) || dt <= 0.0f) dt = 0.08f;
+        dt = std::clamp(dt, 0.005f, 0.5f);
+
+        snapshot_tel_start(tel);
+        CoopVsSelfishResult res;
+        res.backend_name = describe();
+        res.coop_species = n_coop;
+        res.selfish_species = n_self;
+        res.steps = steps;
+        const uint32_t N = n_coop + n_self;
+
+        std::vector<float> K_mat;
+        uint32_t N_pad = 0;
+        build_coop_vs_selfish_matrix(n_coop, n_self, K_mat, N_pad);
+
+        std::vector<float> C0_h(static_cast<size_t>(N_pad) * TILE_SZ, 0.0f);
+        std::vector<float> Phi_h(static_cast<size_t>(N_pad) * TILE_SZ, 0.0f);
+        for (uint32_t i = 0; i < N; ++i) {
+            for (uint32_t col = 0; col < TILE_SZ; ++col) {
+                C0_h[static_cast<size_t>(i) * TILE_SZ + col]  = 0.25f;
+                Phi_h[static_cast<size_t>(i) * TILE_SZ + col] = 0.015f;
+            }
+        }
+
+        CardContext* cc = primary_active_card();
+        auto ts0 = Clock::now();
+        Tensor d_K   = upload_tile_f32(cc->dev, K_mat, N_pad, N_pad);
+        Tensor d_C   = upload_tile_f32(cc->dev, C0_h,  N_pad, TILE_SZ);
+        Tensor d_Phi = upload_tile_f32(cc->dev, Phi_h, N_pad, TILE_SZ);
+        Tensor d_Cn  = alloc_zeros_tile(cc->dev, N_pad, TILE_SZ);
+
+        const float base_decay = 0.05f;
+        const float carrying_gamma = 0.008f; // quadratic dilution guarantees bounded autocatalytic equilibrium!
+        res.coop_trajectory.reserve(steps + 1);
+        res.selfish_trajectory.reserve(steps + 1);
+
+        auto record_h = [&](const std::vector<float>& h) {
+            double cb = 0.0, sb = 0.0;
+            for (uint32_t i = 0; i < n_coop; ++i) cb += std::max(0.0f, h[static_cast<size_t>(i) * TILE_SZ]);
+            for (uint32_t i = n_coop; i < N; ++i) sb += std::max(0.0f, h[static_cast<size_t>(i) * TILE_SZ]);
+            res.coop_trajectory.push_back(cb);
+            res.selfish_trajectory.push_back(sb);
+            return cb + sb;
+        };
+
+        double cur_tot = record_h(C0_h);
+        for (uint32_t s = 0; s < steps; ++s) {
+            Tensor d_J = matmul_bf16(d_K, d_C);
+            float eff_decay = base_decay + carrying_gamma * static_cast<float>(cur_tot * cur_tot);
+            enqueue_autocat_step(*cc, d_C, d_J, d_Phi, d_Cn, N_pad, TILE_SZ, dt, eff_decay);
+            tt::tt_metal::Finish(cc->dev->command_queue());
+            d_J.deallocate(true);
+            std::swap(d_C, d_Cn);
+            auto cur_h = read_tile_f32(d_C, N_pad, TILE_SZ);
+            cur_tot = record_h(cur_h);
+        }
+        d_K.deallocate(true); d_C.deallocate(true); d_Phi.deallocate(true); d_Cn.deallocate(true);
+        double sil_ms = ms_since(ts0);
+        snapshot_tel_end(tel);
+
+        res.final_coop_biomass = res.coop_trajectory.back();
+        res.final_selfish_biomass = res.selfish_trajectory.back();
+        res.coop_advantage_ratio = res.final_coop_biomass / std::max(res.final_selfish_biomass, 1e-6);
+        res.compute_ms = ms_since(t0);
+        if (tel) {
+            tel->mode_name = res.backend_name; tel->silicon_ms = sil_ms; tel->total_ms = res.compute_ms;
+            if (cc == &card0_) tel->items_card0 = steps; else tel->items_card1 = steps;
+        }
+        return res;
+    }
+
+    // ========================================================================
+    // MODULE 6 (SILICON): Schuster et al. (1994) RNA Neutral Network on 196c
+    // ========================================================================
+    NeutralNetworkResult run_neutral_network(
+        const SequenceRecord& focal,
+        double temperature_k = TEMP_AMBIENT_K,
+        uint32_t max_neighbors = 128,
+        uint64_t seed = 1994,
+        DualRunTelemetry* tel = nullptr)
+    {
+        auto t0 = Clock::now();
+        if (!ready_ || active_mode_ == CardSelectMode::CpuOnly) {
+            auto r = run_neutral_network_cpu(focal, temperature_k, max_neighbors, seed);
+            if (tel) { tel->mode_name = r.backend_name; tel->total_ms = r.compute_ms; }
+            return r;
+        }
+
+        auto neighbors = generate_one_mutant_neighbors(focal, max_neighbors, seed);
+        std::vector<SequenceRecord> batch;
+        batch.reserve(1 + neighbors.size());
+        batch.push_back(focal);
+        for (const auto& nb : neighbors) batch.push_back(nb);
+
+        auto folds = fold_batch(batch, temperature_k, tel);
+        FoldingResult focal_fold = folds[0];
+        std::vector<FoldingResult> nfolds(folds.begin() + 1, folds.end());
+        return finalize_neutral_network(focal, focal_fold, nfolds, describe(), ms_since(t0));
     }
 
     // ========================================================================

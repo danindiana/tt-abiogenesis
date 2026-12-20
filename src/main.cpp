@@ -36,7 +36,9 @@ void print_usage() {
         "  quasispecies  [--genotypes N] [--len L] [--sigma S] [--gens G] [--mode dual|card0|card1|cpu] [--json F]\n"
         "  autocat       [--species N] [--len L] [--density P] [--steps S] [--mode dual|card0|card1|cpu] [--json F]\n"
         "  homology      [--fasta F | --count N --len L] [--k 3|4] [--tau T] [--top K] [--mode dual|card0|card1|cpu] [--json F]\n"
-        "  wetdry        [--pop N] [--len L] [--cycles C] [--hydrolysis H] [--ligation L] [--mutation M] [--json F]\n"
+        "  wetdry        [--pop N] [--len L] [--cycles C] [--hydrolysis H] [--ligation L] [--mutation M] [--mode dual|card0|card1|cpu] [--json F]\n"
+        "  neutral-net   [--seq S | --len L] [--neighbors N] [--temp K] [--mode dual|card0|card1|cpu] [--json F]\n"
+        "  coop-race     [--coop N] [--selfish M] [--steps S] [--mode dual|card0|card1|cpu] [--json F]\n"
         "  bench-kernels [--rows R] [--cols C] [--json F]\n"
         "  bench-suite   [--out-dir data]            Run full Dual-Grayskull research & scaling suite\n"
         "  audit         [--mode dual|card0|cpu]     Verify CPU-vs-Silicon parity & biophysical invariants\n";
@@ -164,6 +166,8 @@ void write_autocat_json(const std::string& path, const AutocatalyticResult& r) {
       << "  \"num_food\": " << r.num_food << ",\n"
       << "  \"catalysis_density\": " << r.catalysis_density << ",\n"
       << "  \"max_raf_size\": " << r.max_raf_size << ",\n"
+      << "  \"max_caf_size\": " << r.max_caf_size << ",\n"
+      << "  \"irr_raf_size\": " << r.irr_raf_size << ",\n"
       << "  \"has_self_sustaining_raf\": " << (r.has_self_sustaining_raf ? "true" : "false") << ",\n"
       << "  \"final_total_biomass\": " << r.final_total_biomass << ",\n"
       << "  \"autocatalytic_amplification\": " << r.autocatalytic_amplification << ",\n"
@@ -203,16 +207,64 @@ void write_wetdry_json(const std::string& path, const WetDryEvolutionResult& r) 
         f << "    {\"cycle\": " << s.cycle
           << ", \"temp_k\": " << s.temperature_k
           << ", \"mean_length\": " << s.mean_length
+          << ", \"length_std_dev\": " << s.length_std_dev
           << ", \"mean_gc\": " << s.mean_gc
           << ", \"mean_mfe_kcal\": " << s.mean_mfe_kcal
           << ", \"mean_paired_frac\": " << s.mean_paired_frac
+          << ", \"mean_tm_c\": " << s.mean_tm_c
+          << ", \"strand_release_eff\": " << s.strand_release_eff
+          << ", \"symmetry_breaking_idx\": " << s.symmetry_breaking_idx
           << ", \"pop_entropy_bits\": " << s.pop_entropy_bits
           << ", \"top_motif_fraction\": " << s.top_motif_fraction
           << ", \"mean_fitness\": " << s.mean_fitness
           << ", \"ribozyme_candidates\": " << s.folded_ribozyme_candidates
+          << ", \"active_protocells\": " << s.active_protocells
           << "}" << (i + 1 < r.history.size() ? "," : "") << "\n";
     }
     f << "  ]\n}\n";
+}
+
+void write_coop_race_json(const std::string& path, const CoopVsSelfishResult& r) {
+    std::ofstream f(path);
+    f << std::fixed << std::setprecision(6);
+    f << "{\n"
+      << "  \"backend\": \"" << json_escape(r.backend_name) << "\",\n"
+      << "  \"steps\": " << r.steps << ",\n"
+      << "  \"coop_species\": " << r.coop_species << ",\n"
+      << "  \"selfish_species\": " << r.selfish_species << ",\n"
+      << "  \"final_coop_biomass\": " << r.final_coop_biomass << ",\n"
+      << "  \"final_selfish_biomass\": " << r.final_selfish_biomass << ",\n"
+      << "  \"coop_advantage_ratio\": " << r.coop_advantage_ratio << ",\n"
+      << "  \"compute_ms\": " << r.compute_ms << ",\n"
+      << "  \"coop_trajectory\": [";
+    for (size_t i = 0; i < r.coop_trajectory.size(); ++i)
+        f << r.coop_trajectory[i] << (i + 1 < r.coop_trajectory.size() ? ", " : "");
+    f << "],\n  \"selfish_trajectory\": [";
+    for (size_t i = 0; i < r.selfish_trajectory.size(); ++i)
+        f << r.selfish_trajectory[i] << (i + 1 < r.selfish_trajectory.size() ? ", " : "");
+    f << "]\n}\n";
+}
+
+void write_neutral_net_json(const std::string& path, const NeutralNetworkResult& r) {
+    std::ofstream f(path);
+    f << std::fixed << std::setprecision(6);
+    f << "{\n"
+      << "  \"backend\": \"" << json_escape(r.backend_name) << "\",\n"
+      << "  \"focal_id\": \"" << json_escape(r.focal_id) << "\",\n"
+      << "  \"focal_seq\": \"" << json_escape(r.focal_seq) << "\",\n"
+      << "  \"focal_dot_bracket\": \"" << json_escape(r.focal_dot_bracket) << "\",\n"
+      << "  \"focal_mfe_kcal\": " << r.focal_mfe_kcal << ",\n"
+      << "  \"focal_mfe_prob\": " << r.focal_mfe_prob << ",\n"
+      << "  \"neighbors_evaluated\": " << r.neighbors_evaluated << ",\n"
+      << "  \"strict_neutral_count\": " << r.strict_neutral_count << ",\n"
+      << "  \"near_neutral_count\": " << r.near_neutral_count << ",\n"
+      << "  \"mutational_robustness\": " << r.mutational_robustness << ",\n"
+      << "  \"unique_structures\": " << r.unique_structures << ",\n"
+      << "  \"structural_evolvability\": " << r.structural_evolvability << ",\n"
+      << "  \"mean_bp_distance\": " << r.mean_bp_distance << ",\n"
+      << "  \"mean_delta_mfe_kcal\": " << r.mean_delta_mfe_kcal << ",\n"
+      << "  \"compute_ms\": " << r.compute_ms << "\n"
+      << "}\n";
 }
 
 void write_kernels_json(const std::string& path, const std::vector<KernelBenchResult>& kb) {
@@ -246,11 +298,29 @@ int run_audit(CardSelectMode mode, const std::string& kdir) {
     check("Prebiotic pool synthesis (64x64 RNA)", pool.size() == 64 && pool[0].length() == 64,
           "GC[0]=" + std::to_string(pool[0].gc_content()));
 
-    // 2. Folding invariants (known perfect GC hairpin must fold strongly)
+    // 2. Folding invariants (Turner 2004 stacking + McCaskill ensemble partition function!)
     auto hp = make_sequence_from_str("perfect_hairpin", "GGGGCCCCAAAAGGGGCCCC", PolymerKind::RNA);
     auto hp_fold = fold_sequence_cpu(hp, TEMP_AMBIENT_K);
-    check("Perfect hairpin secondary folding", hp_fold.paired_bases >= 12 && hp_fold.mfe_kcal < -20.0,
-          "MFE=" + std::to_string(hp_fold.mfe_kcal) + " kcal/mol, db=" + hp_fold.dot_bracket);
+    check("Turner/Zuker hairpin + McCaskill PF",
+          hp_fold.paired_bases >= 12 && hp_fold.mfe_kcal < -15.0 &&
+          hp_fold.ensemble_fe_kcal <= hp_fold.mfe_kcal + 1e-6 &&
+          hp_fold.mfe_probability > 0.0 && hp_fold.mfe_probability <= 1.0,
+          "MFE=" + std::to_string(hp_fold.mfe_kcal) + ", G_ens=" + std::to_string(hp_fold.ensemble_fe_kcal) +
+          ", p_MFE=" + std::to_string(hp_fold.mfe_probability) + ", db=" + hp_fold.dot_bracket);
+
+    // 2b. Vaidya et al. (2012) Cooperative Cross-Catalytic Network outcompetes Selfish Loops
+    auto coop_cpu = run_coop_vs_selfish_cpu(16, 16, 120, 0.08f);
+    check("Vaidya (2012) Coop-vs-Selfish advantage",
+          coop_cpu.coop_advantage_ratio > 1.25 && coop_cpu.final_coop_biomass > coop_cpu.final_selfish_biomass,
+          "coop/selfish=" + std::to_string(coop_cpu.coop_advantage_ratio) + "x");
+
+    // 2c. Schuster et al. (1994) RNA Neutral Network robustness & evolvability
+    auto nn_cpu = run_neutral_network_cpu(hp, TEMP_AMBIENT_K, 60, 1994);
+    check("Schuster (1994) Neutral-Net robustness",
+          nn_cpu.neighbors_evaluated == 60 && nn_cpu.mutational_robustness > 0.20 && nn_cpu.unique_structures >= 1,
+          "rho=" + std::to_string(nn_cpu.mutational_robustness) +
+          ", eps=" + std::to_string(nn_cpu.structural_evolvability) +
+          ", mean_d_bp=" + std::to_string(nn_cpu.mean_bp_distance));
 
     // 3. Quasispecies error catastrophe invariant (master survives at mu=0, collapses at high mu)
     auto qs_cloud = generate_quasispecies_cloud(64, 40, PolymerKind::RNA, 1971);
@@ -344,7 +414,24 @@ int run_audit(CardSelectMode mode, const std::string& kdir) {
                   ", top_cos=" + std::to_string(hm_tt.top_hits.empty() ? 0.0f : hm_tt.top_hits[0].kmer_cosine) +
                   ", split_rows=" + std::to_string(tel.items_card0) + "/" + std::to_string(tel.items_card1));
 
-            // 6f. Zero PCIe AER errors check
+            // 6f. Silicon vs CPU Vaidya Coop-vs-Selfish Race parity (RISC-V Kernel #3)
+            auto coop_tt = be.run_coop_vs_selfish(16, 16, 120, 0.08f, &tel);
+            std::vector<float> cc_cpu(coop_cpu.coop_trajectory.begin(), coop_cpu.coop_trajectory.end());
+            std::vector<float> cc_tt(coop_tt.coop_trajectory.begin(), coop_tt.coop_trajectory.end());
+            double coop_pcc = compute_pcc(cc_cpu, cc_tt);
+            check("Module 3C Vaidya Coop-vs-Selfish Silicon parity",
+                  coop_pcc > 0.995 && coop_tt.coop_advantage_ratio > 1.25,
+                  "PCC=" + std::to_string(coop_pcc) + ", ratio=" + std::to_string(coop_tt.coop_advantage_ratio) + "x");
+
+            // 6g. Silicon vs CPU Module 6 Neutral-Net parity (Dual-Card 196c)
+            auto nn_tt = be.run_neutral_network(hp, TEMP_AMBIENT_K, 60, 1994, &tel);
+            check("Module 6 Neutral-Net Silicon-vs-CPU parity",
+                  std::abs(nn_tt.mutational_robustness - nn_cpu.mutational_robustness) < 1e-6 &&
+                  nn_tt.unique_structures == nn_cpu.unique_structures,
+                  "rho=" + std::to_string(nn_tt.mutational_robustness) +
+                  ", split=" + std::to_string(tel.items_card0) + "/" + std::to_string(tel.items_card1));
+
+            // 6h. Zero PCIe AER errors check
             uint64_t aer_delta = (tel.card0_end.aer_total - tel.card0_start.aer_total)
                                + (tel.card1_end.aer_total - tel.card1_start.aer_total);
             check("Zero PCIe AER errors during silicon run", aer_delta == 0,
@@ -404,12 +491,12 @@ int run_bench_suite(const std::string& out_dir, const std::string& kdir) {
               << " | Empirical mu_crit=" << qs_res.empirical_error_threshold
               << " | Time=" << std::setprecision(1) << qs_res.compute_ms << " ms\n";
 
-    // 4. Kauffman RAF Percolation Phase Transition Sweep across catalysis densities p in [0.00..0.24]
-    std::cout << "\n[3/6] Running Kauffman RAF Percolation Sweep (N=128 species, 13 densities, Dual-Card Concurrent)...\n";
+    // 4. Kauffman RAF / CAF / irrRAF Percolation Sweep + Vaidya Coop-vs-Selfish Race
+    std::cout << "\n[3/8] Running Kauffman RAF/CAF/irrRAF Percolation Sweep (N=128, 13 densities, Dual-Card)...\n";
     auto raf_pool = generate_prebiotic_pool(128, 48, PrebioticPoolType::AutocatalyticPairs, PolymerKind::RNA, 1986);
     {
         std::ofstream f(out_dir + "/kauffman_raf_sweep.csv");
-        f << "density,max_raf_size,has_raf,final_biomass,amplification,spectral_radius,compute_ms,backend\n";
+        f << "density,max_raf_size,max_caf_size,irr_raf_size,has_raf,final_biomass,amplification,spectral_radius,compute_ms,backend\n";
         std::vector<double> ps = {0.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10, 0.12, 0.16, 0.20, 0.24};
         DualRunTelemetry raf_tel;
         auto raf_all = be.run_autocatalytic_sweep(raf_pool, ps, 100, 0.05f, 1986, &raf_tel);
@@ -418,18 +505,31 @@ int run_bench_suite(const std::string& out_dir, const std::string& kdir) {
             const auto& r = raf_all[i];
             if (std::abs(ps[i] - 0.12) < 1e-6) sample_raf = r;
             f << std::fixed << std::setprecision(6)
-              << ps[i] << "," << r.max_raf_size << "," << (r.has_self_sustaining_raf ? 1 : 0) << ","
+              << ps[i] << "," << r.max_raf_size << "," << r.max_caf_size << "," << r.irr_raf_size << ","
+              << (r.has_self_sustaining_raf ? 1 : 0) << ","
               << r.final_total_biomass << "," << r.autocatalytic_amplification << ","
               << r.spectral_radius_proxy << "," << r.compute_ms << ",\"" << r.backend_name << "\"\n";
             std::cout << "  p=" << std::setw(4) << std::setprecision(2) << ps[i]
-                      << " | max_RAF=" << std::setw(3) << r.max_raf_size
-                      << " | amp=" << std::setprecision(2) << r.autocatalytic_amplification << "x"
-                      << " | biomass=" << r.final_total_biomass
-                      << " | " << std::setprecision(1) << r.compute_ms << " ms\n";
+                      << " | RAF=" << std::setw(3) << r.max_raf_size
+                      << " | CAF=" << std::setw(3) << r.max_caf_size
+                      << " | irrRAF=" << std::setw(2) << r.irr_raf_size
+                      << " | biomass=" << r.final_total_biomass << "\n";
         }
         std::cout << "  Dual-Card Sweep Total: " << std::fixed << std::setprecision(1) << raf_tel.total_ms
                   << " ms (split=" << raf_tel.items_card0 << "/" << raf_tel.items_card1 << " densities)\n";
         write_autocat_json(out_dir + "/kauffman_raf_p012.json", sample_raf);
+    }
+
+    // 4b. Vaidya et al. (2012) Cooperative Cross-Catalytic vs Selfish Race on Grayskull Kernel #3
+    std::cout << "\n[4/8] Running Eigen-Schuster (1977) / Vaidya (2012) Coop-vs-Selfish Race...\n";
+    {
+        DualRunTelemetry cr_tel;
+        auto cr = be.run_coop_vs_selfish(16, 16, 120, 0.08f, &cr_tel);
+        write_coop_race_json(out_dir + "/coop_vs_selfish.json", cr);
+        std::cout << "  Backend: " << cr.backend_name
+                  << " | Coop=" << std::fixed << std::setprecision(2) << cr.final_coop_biomass
+                  << " vs Selfish=" << cr.final_selfish_biomass
+                  << " | Advantage=" << cr.coop_advantage_ratio << "x (" << cr.compute_ms << " ms)\n";
     }
 
     // 5. Dual-Card vs Single-Card vs CPU All-vs-All Homology Scaling Benchmark (N = 256, 512, 1024, 2048, 4096)
@@ -525,6 +625,28 @@ int run_bench_suite(const std::string& out_dir, const std::string& kdir) {
                   << "  Best Evolved Oligomer (" << wd_res.best_mfe_kcal << " kcal/mol):\n"
                   << "    SEQ: " << wd_res.best_sequence << "\n"
                   << "    STR: " << wd_res.best_dot_bracket << "\n";
+    }
+
+    // 8. Schuster et al. (1994) RNA Neutral Network Robustness/Evolvability on Dual Grayskull (196c)
+    std::cout << "\n[8/8] Running Schuster (1994) RNA Neutral-Net Explorer (120 1-mutants on Dual Grayskull)...\n";
+    {
+        if (has_tt) be.set_active_mode(be.is_dual_card() ? CardSelectMode::DualBoth : CardSelectMode::Card0Only);
+        SequenceRecord focal = make_sequence_from_str(
+            "proto_ribo_hairpin",
+            "GGCCGCGAUUGCGGCCAAAAGGCCGCGAUUGCGGCCAAAG",
+            PolymerKind::RNA, "double_stem_gnra_tetraloop");
+        DualRunTelemetry nn_tel;
+        auto nn = be.run_neutral_network(focal, TEMP_AMBIENT_K, 120, 1994, &nn_tel);
+        write_neutral_net_json(out_dir + "/neutral_network.json", nn);
+        std::cout << "  Backend: " << nn.backend_name
+                  << " | MFE=" << std::fixed << std::setprecision(2) << nn.focal_mfe_kcal
+                  << " | p_MFE=" << std::setprecision(3) << nn.focal_mfe_prob
+                  << " | rho=" << nn.mutational_robustness
+                  << " | eps=" << nn.structural_evolvability
+                  << " | unique_folds=" << nn.unique_structures
+                  << " | mean_d_bp=" << std::setprecision(2) << nn.mean_bp_distance
+                  << " | " << std::setprecision(1) << nn.compute_ms << " ms (split="
+                  << nn_tel.items_card0 << "/" << nn_tel.items_card1 << ")\n";
     }
 
     std::cout << "\n=== Full Research Suite Complete! Outputs written to " << out_dir << "/ ===\n";
@@ -672,6 +794,48 @@ int main(int argc, char** argv) {
                 std::cout << "  Best SEQ: " << r.best_sequence << "\n"
                           << "  Best STR: " << r.best_dot_bracket << "\n";
             }
+            return 0;
+        }
+        if (cmd == "neutral-net") {
+            std::string s = get_arg(argc, argv, "--seq", "");
+            uint32_t len  = get_u32(argc, argv, "--len", 40);
+            uint32_t nb   = get_u32(argc, argv, "--neighbors", 120);
+            double temp_k = get_f64(argc, argv, "--temp", TEMP_AMBIENT_K);
+            auto mode     = parse_mode(get_arg(argc, argv, "--mode", "dual"));
+            std::string j = get_arg(argc, argv, "--json", "");
+
+            SequenceRecord focal = s.empty()
+                ? generate_prebiotic_pool(1, len, PrebioticPoolType::ProtoRibozymePool, PolymerKind::RNA, 1994)[0]
+                : make_sequence_from_str("custom_focal", s, PolymerKind::RNA);
+            TTAbioBackend be;
+            init_backend_for_mode(be, mode, kdir);
+            DualRunTelemetry tel;
+            auto r = be.run_neutral_network(focal, temp_k, nb, 1994, &tel);
+            if (!j.empty()) write_neutral_net_json(j, r);
+            std::cout << "Neutral-Net [" << r.backend_name << "] | N=" << r.neighbors_evaluated
+                      << " | MFE=" << std::fixed << std::setprecision(2) << r.focal_mfe_kcal
+                      << " | p_MFE=" << std::setprecision(3) << r.focal_mfe_prob
+                      << " | rho=" << r.mutational_robustness
+                      << " | eps=" << r.structural_evolvability
+                      << " | unique=" << r.unique_structures
+                      << " | time=" << std::setprecision(1) << r.compute_ms << " ms\n";
+            return 0;
+        }
+        if (cmd == "coop-race") {
+            uint32_t nc  = get_u32(argc, argv, "--coop", 16);
+            uint32_t ns  = get_u32(argc, argv, "--selfish", 16);
+            uint32_t stp = get_u32(argc, argv, "--steps", 120);
+            auto mode    = parse_mode(get_arg(argc, argv, "--mode", "dual"));
+            std::string j = get_arg(argc, argv, "--json", "");
+
+            TTAbioBackend be;
+            init_backend_for_mode(be, mode, kdir);
+            DualRunTelemetry tel;
+            auto r = be.run_coop_vs_selfish(nc, ns, stp, 0.08f, &tel);
+            if (!j.empty()) write_coop_race_json(j, r);
+            std::cout << "Coop-Race [" << r.backend_name << "] | coop=" << std::fixed << std::setprecision(2)
+                      << r.final_coop_biomass << " vs selfish=" << r.final_selfish_biomass
+                      << " | advantage=" << r.coop_advantage_ratio << "x | time=" << r.compute_ms << " ms\n";
             return 0;
         }
         if (cmd == "bench-kernels") {

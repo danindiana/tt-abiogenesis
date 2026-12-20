@@ -430,6 +430,80 @@ def gen_05_verification_adversarial_loop():
     plt.close(fig)
 
 
+def gen_06_ten_paper_ratatui_architecture():
+    mmd = """flowchart TB
+    subgraph LIT["10-Paper Peer-Reviewed Scientific Canon (docs/LITERATURE_SYNTHESIS.md)"]
+        P1["Turner (2004) + Zuker (1981)\\n6x6 dH/dS Stacking + GNRA"]
+        P2["McCaskill (1990) + Schuster (1994)\\nExact Log-Q PF + Neutral-Net"]
+        P3["Eigen (1971/77) + Vaidya (2012)\\nError Catastrophe + Coop Race"]
+        P4["Kauffman (1986) + Hordijk-Steel (2004)\\nRAF / CAF / irrRAF Closure"]
+        P5["Damer-Deamer (2020) + Braun (2021)\\nProtocells + Tm Melting + Ligation"]
+    end
+
+    subgraph CAPI["C++20 Dual-Grayskull Core + C99 FFI (libtt_abio_capi[_tt].so)"]
+        ENG["6 Accelerated Research Modules\\n+ 4 Bare-Metal RISC-V L1 Kernels"]
+        FFI["Stable extern C JSON & Telemetry ABI\\n0:CPU | 1:e150 | 2:e75 | 3:Dual 196c"]
+    end
+
+    subgraph TUI["Rust Ratatui 0.30.2 Workbench (bin/tt-abio-tui[-tt])"]
+        HDR["Live Sysfs Telemetry Header\\ne150 + e75 Temp/Power/AICLK/AER"]
+        TABS["6 Interactive Scientific Dashboards\\nSparklines | BarCharts | Gauges | Color RNA"]
+        CHK["Headless TestBackend CI\\n--check-render (140x40) + cargo test"]
+    end
+
+    P1 & P2 & P3 & P4 & P5 --> ENG --> FFI --> HDR & TABS & CHK
+"""
+    write_mmd("06_ten_paper_ratatui_architecture", mmd)
+
+    fig, ax = new_fig(
+        "tt-abiogenesis v2.0 — 10-Paper Algorithmic Synthesis & Ratatui Rust TUI Stack",
+        "Zero-Copy C99 FFI Linking Live Dual-Grayskull 196-Core Silicon Directly into Ratatui 0.30.2"
+    )
+
+    # Row 1: 10-Paper Synthesis
+    papers = [
+        ("Turner 2004 + Zuker 1981", "6x6 dH/dS Stacking\nHairpin Loop Penalty\nGNRA -2.2 kcal Bonus", CYAN),
+        ("McCaskill 90 + Schuster 94", "Exact Log-Space Q(i,j)\np_MFE & Ens Defect\nModule 6 Neutral-Net", TEAL),
+        ("Eigen 71/77 + Vaidya 2012", "Quasispecies mu_crit\nCoop vs Selfish Race\n201.7x Coop Advantage", PURPLE),
+        ("Kauffman 86 + Hordijk 04", "Exact maxRAF + maxCAF\nBootstrap Gap RAF-CAF\nMinimal irrRAF Core", ORANGE),
+        ("Damer 2020 + Braun 2021", "Lipid Protocell Selection\nDuplex Tm Escape\nTemplated Ligation", YELLOW),
+    ]
+    for i, (t, b, c) in enumerate(papers):
+        draw_box(ax, 3 + i * 19.2, 70, 17.5, 18.5, t, b, c, fontsize=8.0)
+
+    # Row 2: C++20 + C99 FFI
+    draw_box(ax, 4, 42, 44, 20, "C++20 Dual-Grayskull 196-Core Core",
+             "All 6 Research Modules + 4 RISC-V L1 Kernels\n"
+             "Peak 4-mer Homology: 71.2 Mpairs/s (22.9x CPU)\n"
+             "Vaidya Coop-Race Silicon PCC: 0.999951\n"
+             "44/44 ASan+UBSan Adversarial Tests PASS", GREEN, fontsize=8.6)
+    draw_box(ax, 52, 42, 44, 20, "Stable C99 FFI Shared Libraries",
+             "lib/libtt_abio_capi.so    (Portable CPU FP32)\n"
+             "lib/libtt_abio_capi_tt.so (Live Dual Grayskull)\n"
+             "Runtime Mode Switch: 0:CPU | 1:e150 | 2:e75 | 3:Dual\n"
+             "Lock-Free Sysfs Telemetry + JSON Payload API", CYAN, fontsize=8.6)
+
+    for i in range(5):
+        draw_arrow(ax, 3 + i * 19.2 + 8.75, 69.5, 26 if i < 3 else 74, 62.5, MUTED, lw=1.2)
+    draw_arrow(ax, 48.5, 52, 51.5, 52, GREEN, "extern \"C\"", label_offset=(0, 2.5))
+
+    # Row 3: Ratatui Rust TUI
+    draw_box(ax, 4, 7, 92, 27, "Ratatui 0.30.2 + Crossterm 0.29 Interactive Research Workbench (bin/tt-abio-tui & bin/tt-abio-tui-tt)",
+             "• Top Bar: Live Card 0 (e150) & Card 1 (e75) Temp / Power / AICLK / Voltage / PCIe AER + Active Mode Badge\n"
+             "• Tab 1 [Overview & Silicon]: Live RISC-V L1 Kernel Fusion Speedup BarChart & Thermal Gauges\n"
+             "• Tab 2 [BP-Fold & Neutral-Net]: Turner/McCaskill Table + Color-Coded RNA/Dot-Bracket + rho / eps Gauges\n"
+             "• Tab 3 [Eigen Quasispecies]: Error Catastrophe Sparkline & Phase-Regime Table\n"
+             "• Tab 4 [Kauffman RAF & Vaidya]: RAF/CAF/irrRAF BarChart + Cooperative vs Selfish Biomass Sparklines\n"
+             "• Tab 5 [4-mer Homology] & Tab 6 [Wet-Dry Protocells]: Smith-Waterman Hits, Tm Escape & Best Ribozyme\n"
+             "• Verified Headlessly: --check-render (140x40 TestBackend) PASSES on BOTH CPU & Live Dual-Grayskull Silicon!",
+             PINK, fontsize=8.5)
+    draw_arrow(ax, 74, 41.5, 50, 34.5, PINK, "Safe Rust FFI", label_offset=(6, 0.5))
+
+    plt.tight_layout(pad=0.3)
+    plt.savefig(os.path.join(OUT_DIR, "06_ten_paper_ratatui_architecture.png"), facecolor=BG, dpi=180)
+    plt.close(fig)
+
+
 def write_diagrams_readme():
     content = """# Architecture & Dataflow Diagrams (`tt-abiogenesis`)
 
@@ -437,11 +511,12 @@ All diagrams are provided in both **Mermaid source (`.mmd`)** and **high-resolut
 
 | # | Diagram | Source | Rendered PNG |
 |---|---------|--------|--------------|
-| 01 | **Full System Architecture** (Codec, 5 Research Engines, Dual Grayskull 196c) | [01_system_architecture.mmd](01_system_architecture.mmd) | [01_system_architecture.png](01_system_architecture.png) |
+| 01 | **Full System Architecture** (Codec, Research Engines, Dual Grayskull 196c) | [01_system_architecture.mmd](01_system_architecture.mmd) | [01_system_architecture.png](01_system_architecture.png) |
 | 02 | **Dual-Grayskull 196-Core Heterogeneous Sharding** (58% e150 / 42% e75 Dual-CQ) | [02_dual_grayskull_sharding.mmd](02_dual_grayskull_sharding.mmd) | [02_dual_grayskull_sharding.png](02_dual_grayskull_sharding.png) |
 | 03 | **4 Custom Bare-Metal RISC-V Tensix L1 SRAM Kernels** (`CB0..CB7` Ring Buffers) | [03_riscv_tensix_l1_kernels.mmd](03_riscv_tensix_l1_kernels.mmd) | [03_riscv_tensix_l1_kernels.png](03_riscv_tensix_l1_kernels.png) |
 | 04 | **End-to-End Abiogenesis DNA/RNA Pipeline** (BP-Fold -> Eigen-QS -> RAF -> Wet-Dry) | [04_abiogenesis_research_pipeline.mmd](04_abiogenesis_research_pipeline.mmd) | [04_abiogenesis_research_pipeline.png](04_abiogenesis_research_pipeline.png) |
 | 05 | **Adversarial Bug Hunt & Enhancement Sweep Loop** (ASan/UBSan + Live Silicon Fixes) | [05_verification_adversarial_loop.mmd](05_verification_adversarial_loop.mmd) | [05_verification_adversarial_loop.png](05_verification_adversarial_loop.png) |
+| 06 | **10-Paper Synthesis & Ratatui Rust TUI Architecture** (C99 FFI + 6-Tab Workbench) | [06_ten_paper_ratatui_architecture.mmd](06_ten_paper_ratatui_architecture.mmd) | [06_ten_paper_ratatui_architecture.png](06_ten_paper_ratatui_architecture.png) |
 """
     with open(os.path.join(OUT_DIR, "README.md"), "w") as f:
         f.write(content)
@@ -453,5 +528,6 @@ if __name__ == "__main__":
     gen_03_riscv_tensix_l1_kernels()
     gen_04_abiogenesis_pipeline()
     gen_05_verification_adversarial_loop()
+    gen_06_ten_paper_ratatui_architecture()
     write_diagrams_readme()
-    print("Generated 5 diagrams (.mmd + .png) and diagrams/README.md successfully.")
+    print("Generated 6 diagrams (.mmd + .png) and diagrams/README.md successfully.")

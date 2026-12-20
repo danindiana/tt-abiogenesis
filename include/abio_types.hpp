@@ -94,6 +94,88 @@ inline float base_pair_energy_kcal(uint8_t b1, uint8_t b2, PolymerKind kind = Po
     return -base_pair_affinity(b1, b2, kind);
 }
 
+// ============================================================================
+// Turner 2004 (Mathews et al., PNAS 2004) Nearest-Neighbor Stacking Parameters
+// Pair codes: 0=AU, 1=CG, 2=GC, 3=UA, 4=GU, 5=UG, -1=unpaired
+// ============================================================================
+inline int pair_type_idx(uint8_t b1, uint8_t b2, PolymerKind kind = PolymerKind::RNA) {
+    if (b1 == 0 && b2 == 3) return 0; // A-U / A-T
+    if (b1 == 1 && b2 == 2) return 1; // C-G
+    if (b1 == 2 && b2 == 1) return 2; // G-C
+    if (b1 == 3 && b2 == 0) return 3; // U-A / T-A
+    if (kind == PolymerKind::RNA) {
+        if (b1 == 2 && b2 == 3) return 4; // G-U wobble
+        if (b1 == 3 && b2 == 2) return 5; // U-G wobble
+    }
+    return -1;
+}
+
+// Sequence- and temperature-dependent Turner 2004 stacking free energy dG(T) = dH - T * dS (kcal/mol)
+// Negative values are stabilizing; outer pair (i, j) stacked over inner pair (i+1, j-1)
+inline float turner_stack_dg_kcal(int p_out, int p_in, double temp_k) {
+    if (p_out < 0 || p_out >= 6 || p_in < 0 || p_in >= 6) return 0.0f;
+    if (!std::isfinite(temp_k) || temp_k <= 0.0) temp_k = TEMP_AMBIENT_K;
+    const double T = std::clamp(temp_k, 250.0, 420.0);
+
+    // Experimental Turner 2004 dH (kcal/mol) for 5'-(p_out)-(p_in)-3' / 3'-(p_out')-(p_in')-5'
+    static constexpr double kDH[6][6] = {
+        //  AU      CG      GC      UA      GU      UG
+        { -6.82, -11.40, -10.48,  -9.38,  -3.21,  -8.81 }, // AU
+        {-10.44, -13.39, -10.64, -10.48,  -5.61, -12.11 }, // CG
+        {-12.44, -14.88, -13.39, -11.40,  -8.33, -12.59 }, // GC
+        { -7.69, -12.44, -10.44,  -6.82,  -6.99, -12.83 }, // UA
+        {-12.83, -12.59, -12.11,  -8.81, -13.47, -14.59 }, // GU
+        { -6.99,  -8.33,  -5.61,  -3.21,  -9.26, -13.47 }, // UG
+    };
+    // Experimental Turner 2004 dS (cal / (mol * K)) -> multiply by 1e-3 for kcal / (mol * K)
+    static constexpr double kDS[6][6] = {
+        //  AU      CG      GC      UA      GU      UG
+        {-19.0,  -29.5,  -27.1,  -26.7,   -8.6,  -24.0 }, // AU
+        {-26.9,  -32.7,  -26.7,  -27.1,  -13.5,  -32.2 }, // CG
+        {-32.5,  -36.9,  -32.7,  -29.5,  -21.9,  -32.5 }, // GC
+        {-20.5,  -32.5,  -26.9,  -19.0,  -19.3,  -37.3 }, // UA
+        {-37.3,  -32.5,  -32.2,  -24.0,  -44.9,  -51.2 }, // GU
+        {-19.3,  -21.9,  -13.5,   -8.6,  -30.8,  -44.9 }, // UG
+    };
+
+    double dg = kDH[p_out][p_in] - T * (kDS[p_out][p_in] * 1e-3);
+    // Clamp physically so extreme temperatures don't produce pathological positive stacking rewards
+    return static_cast<float>(std::clamp(dg, -5.5, 1.5));
+}
+
+// Zuker & Stiegler (1981) / Turner (2004) Hairpin Loop Initiation Penalty (kcal/mol, positive = destabilizing)
+inline float hairpin_loop_dg_kcal(uint32_t loop_len, double temp_k) {
+    if (loop_len < MIN_HAIRPIN_LOOP) return 100.0f;
+    if (!std::isfinite(temp_k) || temp_k <= 0.0) temp_k = TEMP_AMBIENT_K;
+    const double T = std::clamp(temp_k, 250.0, 420.0);
+    // Reference hairpin initiation dG at 310.15 K (lengths 3..9)
+    static constexpr double kHP310[10] = { 100.0, 100.0, 100.0, 5.4, 5.6, 5.7, 5.4, 6.0, 5.5, 6.4 };
+    double dg310 = (loop_len <= 9)
+        ? kHP310[loop_len]
+        : (kHP310[9] + 1.75 * GAS_CONST_R * 310.15 * std::log(static_cast<double>(loop_len) / 9.0));
+    // Entropic loop penalty scales linearly with T
+    return static_cast<float>(dg310 * (T / 310.15));
+}
+
+// Canonical GNRA tetraloop stabilization bonus (-2.2 kcal/mol at 310K; e.g., GAAA, GAGA, GGAA, GUGA)
+inline float gnra_tetraloop_bonus(const std::vector<uint8_t>& b, uint32_t i, uint32_t j) {
+    if (j != i + 5 || j >= b.size()) return 0.0f;
+    // Loop positions are i+1, i+2, i+3, i+4: G - N - R(A|G) - A
+    if (b[i + 1] == 2 && (b[i + 3] == 0 || b[i + 3] == 2) && b[i + 4] == 0) {
+        return -2.2f;
+    }
+    return 0.0f;
+}
+
+// Marmur-Doty / Wallace duplex melting temperature proxy T_m (Celsius) for product inhibition
+inline double estimate_duplex_tm_c(double gc_frac, size_t len) {
+    if (len == 0) return 0.0;
+    double l = static_cast<double>(std::max<size_t>(len, 6));
+    // Short oligo Wallace rule smoothly blended into Marmur-Doty salt-adjusted T_m
+    double tm = 64.9 + 41.0 * (gc_frac - 16.4 / l);
+    return std::clamp(tm, 10.0, 105.0);
+}
+
 // Deterministic fast PRNG (SplitMix64) for reproducible scientific simulations
 struct Rng64 {
     uint64_t state;
@@ -174,12 +256,16 @@ struct SequenceRecord {
     }
 };
 
-// Module 1 output: Secondary structure contact-map & folding statistics
+// Module 1 output: Secondary structure contact-map, Turner/Zuker folding & McCaskill partition stats
 struct FoldingResult {
     std::string seq_id;
     uint32_t    length = 0;
     double      temperature_k = TEMP_AMBIENT_K;
-    double      mfe_kcal = 0.0;            // Nussinov/energy DP minimum free energy proxy
+    double      mfe_kcal = 0.0;            // Turner/Zuker nearest-neighbor MFE (kcal/mol)
+    double      ensemble_fe_kcal = 0.0;    // McCaskill (1990) equilibrium ensemble dG = -RT ln Q
+    double      mfe_probability = 0.0;     // Boltzmann probability of MFE state in ensemble
+    double      ensemble_defect_kcal = 0.0;// dG_MFE - dG_ens (thermodynamic fold sharpness)
+    double      melting_temp_c = 0.0;      // Estimated duplex melting temperature T_m (C)
     uint32_t    paired_bases = 0;
     double      paired_fraction = 0.0;
     uint32_t    stem_loop_count = 0;
@@ -210,12 +296,14 @@ struct QuasispeciesSweepResult {
     std::string backend_name = "cpu";
 };
 
-// Module 3 output: Kauffman RAF autocatalytic set dynamics & closure
+// Module 3 output: Kauffman RAF / CAF / irrRAF autocatalytic set dynamics & closure
 struct AutocatalyticResult {
     uint32_t num_species = 0;
     uint32_t num_food = 0;
     double   catalysis_density = 0.0;
     uint32_t max_raf_size = 0;
+    uint32_t max_caf_size = 0;             // Hordijk-Steel (2004) Constructively Autocatalytic Food-generated
+    uint32_t irr_raf_size = 0;             // Minimal Irreducible RAF core size
     bool     has_self_sustaining_raf = false;
     double   final_total_biomass = 0.0;
     double   autocatalytic_amplification = 0.0; // final / initial biomass
@@ -223,6 +311,39 @@ struct AutocatalyticResult {
     std::vector<double> biomass_trajectory;
     std::vector<double> diversity_trajectory;
     double   compute_ms = 0.0;
+    std::string backend_name = "cpu";
+};
+
+// Module 3B output: Eigen-Schuster (1977) Hypercycle / Vaidya et al. (2012) Coop-vs-Selfish Race
+struct CoopVsSelfishResult {
+    uint32_t steps = 0;
+    uint32_t coop_species = 0;
+    uint32_t selfish_species = 0;
+    double   final_coop_biomass = 0.0;
+    double   final_selfish_biomass = 0.0;
+    double   coop_advantage_ratio = 0.0;   // final_coop / max(final_selfish, eps)
+    std::vector<double> coop_trajectory;
+    std::vector<double> selfish_trajectory;
+    double   compute_ms = 0.0;
+    std::string backend_name = "cpu";
+};
+
+// Module 6 output: Schuster et al. (1994) RNA Genotype-Phenotype Neutral Network Analysis
+struct NeutralNetworkResult {
+    std::string focal_id;
+    std::string focal_seq;
+    std::string focal_dot_bracket;
+    double      focal_mfe_kcal = 0.0;
+    double      focal_mfe_prob = 0.0;
+    uint32_t    neighbors_evaluated = 0;
+    uint32_t    strict_neutral_count = 0;  // d_bp == 0
+    uint32_t    near_neutral_count = 0;    // d_bp <= 2
+    double      mutational_robustness = 0.0; // near_neutral / neighbors
+    uint32_t    unique_structures = 0;
+    double      structural_evolvability = 0.0; // unique_structures / neighbors
+    double      mean_bp_distance = 0.0;
+    double      mean_delta_mfe_kcal = 0.0;
+    double      compute_ms = 0.0;
     std::string backend_name = "cpu";
 };
 
@@ -252,18 +373,23 @@ struct HomologySearchResult {
     std::string backend_name = "cpu";
 };
 
-// Module 5 output: Wet-Dry prebiotic evolutionary cycle snapshot & trajectory
+// Module 5 output: Wet-Dry prebiotic evolutionary cycle snapshot (Damer & Deamer 2020 + Rosenberger 2021)
 struct WetDryCycleSnapshot {
     uint32_t cycle = 0;
     double   temperature_k = 0.0;
     double   mean_length = 0.0;
+    double   length_std_dev = 0.0;         // Spread / bimodality indicator
     double   mean_gc = 0.0;
     double   mean_mfe_kcal = 0.0;
     double   mean_paired_frac = 0.0;
+    double   mean_tm_c = 0.0;              // Duplex melting temperature (product inhibition)
+    double   strand_release_eff = 0.0;     // Mean fraction escaping duplex product inhibition
+    double   symmetry_breaking_idx = 0.0;  // |purine_frac - 0.5| * 2 strand bias index
     double   pop_entropy_bits = 0.0;
     double   top_motif_fraction = 0.0;
     double   mean_fitness = 0.0;
     uint32_t folded_ribozyme_candidates = 0;
+    uint32_t active_protocells = 0;        // Surviving lipid vesicle compartments
 };
 
 struct WetDryEvolutionResult {

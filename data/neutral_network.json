@@ -1,0 +1,17 @@
+{
+  "backend": "Grayskull dev0 (12x9=108c) + Grayskull dev1 (11x8=88c) [DUAL-CARD 196-CORE 58/42]",
+  "focal_id": "proto_ribo_hairpin",
+  "focal_seq": "GGCCGCGAUUGCGGCCAAAAGGCCGCGAUUGCGGCCAAAG",
+  "focal_dot_bracket": "((((((((((((((((....))))))))))))))))....",
+  "focal_mfe_kcal": -59.122181,
+  "focal_mfe_prob": 1.000000,
+  "neighbors_evaluated": 120,
+  "strict_neutral_count": 39,
+  "near_neutral_count": 71,
+  "mutational_robustness": 0.591667,
+  "unique_structures": 50,
+  "structural_evolvability": 0.416667,
+  "mean_bp_distance": 1.800000,
+  "mean_delta_mfe_kcal": 3.589990,
+  "compute_ms": 23.631466
+}
