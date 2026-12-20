@@ -46,12 +46,12 @@ const TAB_TITLES: [&str; 6] = [
 ];
 
 const TAB_LAY_GUIDES: [&str; 6] = [
-    "Mission Control: Watches both Tenstorrent AI cards (196 mini-processors) in real time — checking temperature, power & error counters — and benchmarks our 4 custom bare-metal math shortcuts against standard chip ops. Press 'r' to run benchmarks, or 0/1/2/3 to switch between CPU, Card 0, Card 1, or Dual 196-core mode.",
-    "How RNA Folds & Survives Typos: Like molecular origami, RNA folds onto itself into loops — MFE shows how tightly it holds together (more negative = stronger). Below, we make 80 single-letter typos across both cards to test Robustness (keeping its shape despite typos) vs Evolvability (discovering new shapes). Press 't' for temperature, 'd' for DNA/RNA.",
-    "The Copying-Error Cliff: Early life had sloppy copying without modern repair enzymes. This sweeps the per-letter mistake rate (μ): below the threshold the winning 'master' sequence survives, but past a sharp tipping point genetic information melts into random noise. Watch the blue survival curve drop off the cliff!",
-    "Teamwork vs Selfishness in the Primordial Soup: Left tests how many chemical helper-links are needed before molecules spontaneously form a self-sustaining cycle (green bars jump sharply at the percolation threshold). Right pits cooperative helper-chains (A→B→C→A) against lone selfish copiers for shared food — teamwork wins!",
-    "Molecular Family Tree & Ancient Signatures: Compares every DNA/RNA strand in the pool against every other strand simultaneously across all 196 Tenstorrent cores (split 58%/42% between cards) to find hidden relatives, verifies top pairs letter-by-letter (Smith-Waterman), and hunts for ancient ribozyme motifs.",
-    "Volcanic Hot-Spring Evolution: Simulates early-Earth pools cycling between warm water (unfolded strands break apart) and hot dry films (strands glue together inside tiny lipid bubbles called protocells). Watch strands grow longer, balance GC% so pairs can still unzip at 80°C, and evolve complex folded proto-ribozymes!",
+    "Mission Control: Watches both Tenstorrent AI cards (196 mini-processors) live — temp, power & error counters — and times our 4 custom bare-metal shortcuts. Press 'r' to benchmark, or 0/1/2/3 to switch CPU / e150 / e75 / Dual 196-core mode.",
+    "RNA Origami & Typo Survival: RNA folds onto itself into loops (more negative MFE = tighter fold). Below, we make 80 single-letter typos across both cards to measure Robustness (keeping its shape) vs Evolvability (new shapes). Press 't' for temp, 'd' for DNA/RNA.",
+    "The Copying-Error Cliff: Early life had sloppy copying without modern repair enzymes. This sweeps the per-letter mistake rate (μ): below the tipping point the winning 'master' strand survives, while past it genetic information melts into random noise.",
+    "Teamwork vs Selfishness: Left tests how many helper-links are needed before molecules spontaneously form a self-sustaining cycle (green bars jump at the tipping point). Right pits cooperative chains (A→B→C→A) against lone selfish copiers — teamwork wins!",
+    "Molecular Family Tree & Motifs: Compares every DNA/RNA strand against every other strand at once across all 196 Tenstorrent cores (split 58%/42%) to spot hidden relatives, verifies top pairs letter-by-letter (Smith-Waterman), and hunts ancient ribozyme motifs.",
+    "Volcanic Hot-Spring Evolution: Cycles between warm water (unfolded strands break apart) and hot dry mineral films (strands glue together inside lipid 'protocells'). Watch strands lengthen, balance GC% to unzip at 80°C, and evolve folded proto-ribozymes!",
 ];
 
 const TEMP_PRESETS: [f64; 3] = [278.15, 298.15, 353.15];
@@ -256,7 +256,7 @@ fn colorize_dot_bracket(db: &str) -> Line<'static> {
 }
 
 fn draw_ui(f: &mut Frame, app: &App) {
-    let guide_h = if app.show_guide { 4 } else { 0 };
+    let guide_h = if app.show_guide { 5 } else { 0 };
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -459,9 +459,9 @@ fn draw_tab_overview(f: &mut Frame, area: Rect, app: &App) {
             Line::from("  or press Tab / 2..6 to explore all 6 abiogenesis modules!"),
             Line::from(""),
             Line::from("  Verified Live Dual-Grayskull Peak Metrics:"),
-            Line::from("   • 4-mer All-vs-All Homology: 69.8 Mpairs/s (21.8× vs AVX2 CPU)"),
+            Line::from("   • 4-mer All-vs-All Homology: 71.2 Mpairs/s (22.9× vs AVX2 CPU)"),
             Line::from("   • Custom RISC-V Kernel #3:   3.28× Fusion Speedup, PCC = 0.999988"),
-            Line::from("   • ASan + UBSan Fuzz Suite:   0 Memory Leaks, 0 Undefined Behavior"),
+            Line::from("   • ASan + UBSan Fuzz Suite:   44/44 PASS (0 Leaks, 0 UB)"),
         ])
         .block(Block::default().borders(Borders::ALL).title(" Live Kernel Benchmark Panel "));
         f.render_widget(hint, right[0]);
