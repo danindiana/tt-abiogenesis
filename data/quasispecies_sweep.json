@@ -1,0 +1,32 @@
+{
+  "backend": "Grayskull dev0 (12x9=108c) + Grayskull dev1 (11x8=88c) [DUAL-CARD 196-CORE 58/42]",
+  "num_genotypes": 256,
+  "seq_length": 48,
+  "master_superiority_sigma": 10.000000,
+  "theoretical_error_threshold": 0.047971,
+  "empirical_error_threshold": 0.042000,
+  "compute_ms": 1053.454653,
+  "curve": [
+    {"mu": 0.000000, "master_fraction": 1.000000, "mean_fitness": 9.937500, "shannon_diversity": 0.000000, "mean_hamming": 0.000000, "error_catastrophe": false},
+    {"mu": 0.007000, "master_fraction": 0.679076, "mean_fitness": 7.085693, "shannon_diversity": 3.410481, "mean_hamming": 1.935286, "error_catastrophe": false},
+    {"mu": 0.014000, "master_fraction": 0.442890, "mean_fitness": 5.042175, "shannon_diversity": 5.359798, "mean_hamming": 3.479450, "error_catastrophe": false},
+    {"mu": 0.021000, "master_fraction": 0.284759, "mean_fitness": 3.573608, "shannon_diversity": 6.515190, "mean_hamming": 4.758507, "error_catastrophe": false},
+    {"mu": 0.028000, "master_fraction": 0.165073, "mean_fitness": 2.527771, "shannon_diversity": 7.290167, "mean_hamming": 5.988578, "error_catastrophe": false},
+    {"mu": 0.035000, "master_fraction": 0.082782, "mean_fitness": 1.800781, "shannon_diversity": 7.727949, "mean_hamming": 6.820567, "error_catastrophe": false},
+    {"mu": 0.042000, "master_fraction": 0.026069, "mean_fitness": 1.292480, "shannon_diversity": 7.956000, "mean_hamming": 7.559198, "error_catastrophe": true},
+    {"mu": 0.049000, "master_fraction": 0.001883, "mean_fitness": 1.070099, "shannon_diversity": 7.997929, "mean_hamming": 7.901165, "error_catastrophe": true},
+    {"mu": 0.056000, "master_fraction": 0.000634, "mean_fitness": 1.066990, "shannon_diversity": 7.996523, "mean_hamming": 7.952976, "error_catastrophe": true},
+    {"mu": 0.063000, "master_fraction": 0.000344, "mean_fitness": 1.063538, "shannon_diversity": 7.995888, "mean_hamming": 7.966419, "error_catastrophe": true},
+    {"mu": 0.070000, "master_fraction": 0.000217, "mean_fitness": 1.084708, "shannon_diversity": 7.995492, "mean_hamming": 7.985367, "error_catastrophe": true},
+    {"mu": 0.077000, "master_fraction": 0.000147, "mean_fitness": 1.100167, "shannon_diversity": 7.995212, "mean_hamming": 7.982642, "error_catastrophe": true},
+    {"mu": 0.084000, "master_fraction": 0.000107, "mean_fitness": 1.074517, "shannon_diversity": 7.995039, "mean_hamming": 7.990324, "error_catastrophe": true},
+    {"mu": 0.091000, "master_fraction": 0.000078, "mean_fitness": 1.076255, "shannon_diversity": 7.994896, "mean_hamming": 7.990734, "error_catastrophe": true},
+    {"mu": 0.098000, "master_fraction": 0.000057, "mean_fitness": 1.060363, "shannon_diversity": 7.994779, "mean_hamming": 7.994402, "error_catastrophe": true},
+    {"mu": 0.105000, "master_fraction": 0.000042, "mean_fitness": 1.059645, "shannon_diversity": 7.994684, "mean_hamming": 7.996452, "error_catastrophe": true},
+    {"mu": 0.112000, "master_fraction": 0.000030, "mean_fitness": 1.059480, "shannon_diversity": 7.994610, "mean_hamming": 7.999114, "error_catastrophe": true},
+    {"mu": 0.119000, "master_fraction": 0.000022, "mean_fitness": 1.058465, "shannon_diversity": 7.994550, "mean_hamming": 7.999824, "error_catastrophe": true},
+    {"mu": 0.126000, "master_fraction": 0.000016, "mean_fitness": 1.058458, "shannon_diversity": 7.994503, "mean_hamming": 7.999871, "error_catastrophe": true},
+    {"mu": 0.133000, "master_fraction": 0.000011, "mean_fitness": 1.058362, "shannon_diversity": 7.994467, "mean_hamming": 7.999908, "error_catastrophe": true},
+    {"mu": 0.140000, "master_fraction": 0.000008, "mean_fitness": 1.058358, "shannon_diversity": 7.994438, "mean_hamming": 7.999935, "error_catastrophe": true}
+  ]
+}

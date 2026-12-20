@@ -1,0 +1,9 @@
+flowchart LR
+    V1["1. Build Matrix\nGCC C++20 CPU\nASan+UBSan Test\nClang-17 tt-metal"]
+    V2["2. Adversarial Fuzzing\n500x Binary FASTA Fuzz\nNaN/Inf/0K Temp Probes\nDNA vs RNA Wobble Audit\nCLI Negative-Arg Guards"]
+    V3["3. Live Silicon Parity Audit\nDual Grayskull e150 + e75\nCPU-vs-Silicon PCC > 0.995\nPCIe AER Delta == 0"]
+    V4["4. Bugs Caught & Fixed\n#1 BF16 Cancellation in Kernel #3\n   (PCC -0.991 -> +0.9982)\n#2 Self-Hamming Mixed-Length Fix\n#3 NaN/Inf Thermal & Rate Guards\n#4 Single-Thread Dual-CQ Race Fix"]
+    V5["5. Enhancement Sweep\n• Depth-4 CQ Wave Pipelining\n• Persistent Per-Card Mask Cache\n• Dual-Card RAF Density Sweep\n• Single-Buffer D2H (1.71x Faster)"]
+
+    V1 --> V2 --> V3 --> V4 --> V5
+    V5 -.->|"Re-Verify 33/33 ASan + 18/18 Silicon"| V1

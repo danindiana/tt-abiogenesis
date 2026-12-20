@@ -1,0 +1,294 @@
+# `tt-abiogenesis` — Dual Tenstorrent Grayskull Computational Origin-of-Life (Abiogenesis) DNA/RNA Research Platform
+
+[![Hardware: Dual Tenstorrent Grayskull](https://img.shields.io/badge/Hardware-Dual%20Grayskull%20e150%20%2B%20e75%20(196%20Cores)-f78166?style=for-the-badge)](diagrams/02_dual_grayskull_sharding.png)
+[![C++20 + RISC-V Tensix](https://img.shields.io/badge/Stack-C%2B%2B20%20%2B%20Bare--Metal%20RISC--V%20Tensix-58a6ff?style=for-the-badge)](diagrams/03_riscv_tensix_l1_kernels.png)
+[![Verified Parity](https://img.shields.io/badge/Silicon%20PCC-0.9982%20--%201.0000-3fb950?style=for-the-badge)](plots/01_riscv_kernel_fusion_speedup.png)
+[![ASan + UBSan](https://img.shields.io/badge/ASan%20%2B%20UBSan-33%2F33%20PASS%20(0%20Leaks)-bc8cff?style=for-the-badge)](diagrams/05_verification_adversarial_loop.png)
+[![License: MIT](https://img.shields.io/badge/License-MIT-d29922?style=for-the-badge)](LICENSE)
+
+**`tt-abiogenesis`** is a high-performance, mathematically grounded computational origin-of-life (abiogenesis) research program engineered from the ground up for **Dual Tenstorrent Grayskull ASICs** (**Grayskull e150: 108 RISC-V Tensix cores** + **Grayskull e75: 88 RISC-V Tensix cores** = **196 Tensix cores, 196 MB on-chip L1 SRAM, 16 GB LPDDR4**), paired with a portable zero-dependency C++20 CPU reference engine for strict numerical parity verification.
+
+By recasting five foundational mathematical models of prebiotic DNA/RNA chemistry and evolution into **32×32 BFLOAT16 tile matrix multiplications (HiFi4)** and **four custom bare-metal RISC-V Tensix L1 SRAM fused kernels**, `tt-abiogenesis` achieves up to **69.8 Million sequence pairs/sec** (**21.8× faster than host AVX2 CPU**) on all-vs-all 4-mer homology screening, **3.28× single-pass L1 kernel fusion speedups** with **0.999969–1.000000 Pearson correlation (PCC)** against FP32 CPU references, and **zero PCIe AER hardware errors**.
+
+---
+
+## Table of Contents
+
+1. [Scientific Scope & Research Program](#1-scientific-scope--research-program)
+2. [System Architecture & Diagrams](#2-system-architecture--diagrams)
+3. [Hardware Target & Dual-Grayskull 196-Core Execution Model](#3-hardware-target--dual-grayskull-196-core-execution-model)
+4. [The Five Abiogenesis Research Modules (Mathematical Formulations)](#4-the-five-abiogenesis-research-modules-mathematical-formulations)
+5. [Four Custom Bare-Metal RISC-V Tensix L1 SRAM Kernels](#5-four-custom-bare-metal-risc-v-tensix-l1-sram-kernels)
+6. [Empirical Hardware Benchmarks & Scientific Results](#6-empirical-hardware-benchmarks--scientific-results)
+7. [Adversarial Bug Hunt & Enhancement Sweep Report](#7-adversarial-bug-hunt--enhancement-sweep-report)
+8. [Build, Verification & CLI Reference](#8-build-verification--cli-reference)
+9. [Repository Layout](#9-repository-layout)
+10. [Reproducing All Datasets, Plots & Diagrams](#10-reproducing-all-datasets-plots--diagrams)
+
+---
+
+## 1. Scientific Scope & Research Program
+
+How did disordered prebiotic pools of short nucleic acid oligomers (RNA/DNA) transition into self-replicating, structurally folded, error-tolerant catalytic networks on the early Earth? Computational abiogenesis investigates five interconnected biophysical phase transitions—each of which is dominated by dense matrix-matrix algebra, pairwise sequence comparisons, and iterative nonlinear dynamics ideally matched to Tenstorrent's tiled Tensix architecture:
+
+| # | Research Question | Mathematical Model | Tensix Hardware Mapping |
+|---|---|---|---|
+| **1** | **Thermodynamic Folding (`BP-Fold`)** | Watson-Crick + G·U wobble base-pair contact maps, Boltzmann partition weights $P_{ij} = \exp(-\Delta G_{ij}/RT)\cdot M_{\text{hairpin}}$, and nearest-neighbor stacking Nussinov DP | HiFi4 Matmul $C = (E W_{\text{bp}}) E^T$ + **RISC-V Kernel #1** (`bp_boltzmann`) + Pipelined Depth-4 Dual-CQ Waves |
+| **2** | **Information Preservation (`Eigen-QS`)** | Manfred Eigen's (1971) quasispecies replicator equation $\mathbf{x}(t+1) = Q(\mu)\operatorname{diag}(\mathbf{f})\mathbf{x}(t)/\bar{f}$ and the Error Catastrophe threshold $\mu_{\text{crit}} \approx \frac{\ln \sigma}{L}$ | Exact Hamming matrix $D = L - S S^T$ via HiFi4 Matmul + Lockstep Dual-Card $\mu$-sweep + **RISC-V Kernel #2** (`quasispecies_step`) |
+| **3** | **Autocatalytic Closure (`Kauffman-RAF`)** | Stuart Kauffman's Reflexively Autocatalytic & Food-generated (RAF) chemical reaction networks: Hordijk-Steel maximal RAF closure + coupled mass-action/logistic ODEs | Template complementarity $F_{\text{3mer}} R_{\text{3mer}}^T$ + Dual-Card concurrent density sweep + **RISC-V Kernel #3** (`autocat_rk_step`, cancellation-free BF16) |
+| **4** | **Ancestral Motif & Homology Mining (`Kmer-Homology`)** | All-vs-all 3-mer (64-D) / 4-mer (256-D) L2-normalized cosine similarity matrices + exact Smith-Waterman local alignment + conserved prebiotic motif scanning | 58%/42% Row-Sharded Dual-Card HiFi4 Matmul $S = X X^T$ + **RISC-V Kernel #4** (`homology_filter`) + Single-Buffer Filtered PCIe D2H |
+| **5** | **Prebiotic Wet-Dry Thermal Cycling (`WetDry-Sim`)** | Alternating hydrothermal wet (308 K: folding + hydrolysis cleavage protection) and dry (353 K: dehydration condensation ligation + copying mutation) epochs | Full-population Dual-Card 196-core `BP-Fold` fitness evaluation per cycle across 32+ epochs |
+
+> **Research Integrity & Biosecurity Note:** `tt-abiogenesis` is a strictly theoretical, computational origin-of-life and biophysical mathematics simulator operating exclusively on synthetic random/hydrothermal nucleotide pools and abstract canonical structural motifs (e.g., GNRA tetraloops, GC hairpins, proto-tRNA T-loops, and theoretical 7-nt hammerhead core patterns). It contains no pathogenic sequences, no wet-lab synthesis protocols, and no dual-use biological design tooling.
+
+---
+
+## 2. System Architecture & Diagrams
+
+All architecture, dataflow, kernel, and verification diagrams live in [`diagrams/`](diagrams/README.md) as both editable Mermaid sources (`.mmd`) and high-resolution rendered PNGs (`.png`).
+
+### 2.1 End-to-End Platform Architecture
+![System Architecture](diagrams/01_system_architecture.png)
+
+### 2.2 Computational Abiogenesis Research Pipeline
+![Abiogenesis Research Pipeline](diagrams/04_abiogenesis_research_pipeline.png)
+
+---
+
+## 3. Hardware Target & Dual-Grayskull 196-Core Execution Model
+
+All hardware benchmarks and parity audits in this repository were executed directly on live physical dual-card Tenstorrent silicon:
+
+| Device | Board Model | Tensix Grid | Active Cores | On-Chip L1 SRAM | AI Clock (Active) | PCIe Topology | Idle / Load Temp | Idle / Load Power | PCIe AER Errors |
+|---|---|---|---|---|---|---|---|---|---|
+| **`dev0`** | Tenstorrent **Grayskull e150** (`0x1e52:0xfaca`, subsys `0x0003`) | `12 × 9` | **108 cores** | 108 MB | **1202 MHz** | `0000:01:00.0` (Gen4×16) | 24.3 °C / 30.0 °C | 15.0 W / 43.0 W | **0** |
+| **`dev1`** | Tenstorrent **Grayskull e75** (`0x1e52:0xfaca`, subsys `0x0007`) | `11 × 8` | **88 cores** | 88 MB | **1000 MHz** | `0000:10:00.0` (Gen3×4) | 34.9 °C / 39.0 °C | 15.0 W / 26.0 W | **0** |
+| **Combined** | **Heterogeneous Dual-Grayskull** | — | **196 cores** | **196 MB L1** | — | Dual-ASIC Lockstep | ≤ 39.0 °C | **69.0 W Peak** | **0** |
+
+### Heterogeneous 58% / 42% Single-Thread Dual-CQ Overlap
+Because the e150 provides 108 Tensix cores @ 1202 MHz (~58% of aggregate compute) while the e75 provides 88 Tensix cores @ 1000 MHz (~42%), `TTAbioBackend` shards sequence batches, homology matrix rows, quasispecies $\mu$-points, and Kauffman RAF density points using a **tile-aligned 58% / 42% split**:
+
+1. **Zero Thread-Safety Races in `tt-metal v0.55.0`:** Rather than spawning competing host threads into `tt-metal`'s device allocator, a single host coordinator enqueues the **e75 (Card 1) command queue FIRST** (non-blocking async dispatch), and **immediately enqueues e150 (Card 0)** before synchronizing. Both ASICs execute simultaneously across all 196 Tensix cores!
+2. **Process-Wide `flock()` UMD Safety Lock:** Acquires an exclusive non-blocking lock on `/tmp/grayskull_tt_metal_umd.lock` before opening `/dev/tenstorrent/{0,1}`, preventing concurrent UMD/KMD corruption.
+3. **Lock-Free Sysfs Telemetry:** Reads `/sys/class/tenstorrent/tenstorrent!{0,1}` HWMON and PCIe AER counters directly without spawning `tt-smi` or contending with device I/O.
+
+![Dual-Grayskull 196-Core Sharding](diagrams/02_dual_grayskull_sharding.png)
+
+---
+
+## 4. The Five Abiogenesis Research Modules (Mathematical Formulations)
+
+### Module 1: `BP-Fold` — Base-Pair Contact Maps, Boltzmann Weights & Helical Stacking DP
+Each nucleotide $b_i \in \{A, C, G, U/T\}$ is encoded into a 32-aligned one-hot tile matrix $E \in \{0,1\}^{L_{\text{pad}} \times 32}$. Base-pair hydrogen-bond affinities are stored in a persistent on-device $32 \times 32$ tile $W_{\text{bp}}$ ($G\equiv C: 3.0$, $A=U/T: 2.0$, RNA-only $G\cdot U$ wobble: $1.0$, DNA $G\cdot T: 0.0$):
+$$C = (E \cdot W_{\text{bp}}) \cdot E^T \in \mathbb{R}^{L_{\text{pad}} \times L_{\text{pad}}}, \qquad P_{ij} = \exp\left(C_{ij} \cdot \beta_{\text{eff}}\right) \cdot M_{\text{hairpin}}(i, j)$$
+where $\beta_{\text{eff}} = \operatorname{clamp}\left(\frac{1}{R T}, 0.01, 8.0\right)$ prevents BF16 exponential overflow even under adversarial temperatures, and $M_{\text{hairpin}}(i, j) = \mathbf{1}[|i-j| > 3]$ enforces RNA/DNA steric hairpin loop constraints. The host pairs the silicon Boltzmann partition sum $Z = \sum_{i<j} P_{ij}$ with an exact stack-safe iterative **Nussinov + Nearest-Neighbor Helical Stacking DP** yielding minimum free energy proxy (MFE), paired fraction, stem-loop count, and balanced dot-bracket secondary structures.
+
+### Module 2: `Eigen-QS` — Quasispecies Replicator Dynamics & Error Catastrophe
+Given a cloud of $N$ genotypes of length $L$ encoded as flat one-hot tiles $S \in \{0,1\}^{N_{\text{pad}} \times \operatorname{align}_{32}(4L)}$, the exact pairwise Hamming distance matrix is computed on Grayskull via a single HiFi4 matrix multiplication:
+$$D_H = L - S \cdot S^T, \qquad (D_H)_{ii} \equiv 0$$
+From $D_H$, the Jukes-Cantor per-base copying fidelity matrix $Q_{ij}(\mu) = (1 - \mu)^{L - d_{ij}}(\mu/3)^{d_{ij}}$ (with off-cloud mutational leakage conserved into the distant mutant cloud) drives multi-generation replicator selection:
+$$\mathbf{x}(t+1) = \operatorname{ReLU}\!\left(\frac{Q(\mu)\operatorname{diag}(\mathbf{f})\,\mathbf{x}(t)}{\bar{f}(t)} - \delta\,\mathbf{x}(t)\right)$$
+Sweeping $\mu$ across 21 mutation rates concurrently across both cards pinpoints the sharp **Eigen Error Catastrophe** where the master sequence collapses into random sequence space near the analytical prediction $\mu_{\text{crit}} = \frac{\ln \sigma}{L}$.
+
+### Module 3: `Kauffman-RAF` — Reflexively Autocatalytic & Food-Generated Sets
+Template-binding catalysis affinities between $N$ oligomers are scored via forward vs. reverse-complement 3-mer spectral hybridization ($K \propto \operatorname{thresh}_p(F_{\text{3mer}} R_{\text{3mer}}^T)$). `tt-abiogenesis` verifies both:
+1. **Exact Graph-Theoretic Percolation:** Runs the **Hordijk-Steel Maximal RAF Set Algorithm** to iteratively prune reactions lacking food-generated reactants or food-generated catalysts until fixed-point closure.
+2. **Nonlinear Mass-Action / Logistic Autocatalytic ODEs:** Integrates coupled polymer concentrations on Grayskull using HiFi4 flux $J = K \cdot C$ and our **cancellation-free BF16 RISC-V Kernel #3**:
+   $$C(t+\Delta t) = \operatorname{ReLU}\!\Big(C(t) + \Delta t \cdot \big(\Phi + (J - \delta_{\text{eff}}) \odot C(t)\big)\Big), \qquad \delta_{\text{eff}} = \delta_0 + \gamma \sum_{k=1}^N C_k(t)$$
+
+### Module 4: `Kmer-Homology` — Dual-Card All-vs-All Spectral Homology & Smith-Waterman
+Each sequence is mapped to its L2-normalized 3-mer ($64\text{-D} = 2\text{ tiles}$) or 4-mer ($256\text{-D} = 8\text{ tiles}$) frequency vector $\hat{\mathbf{x}}_i$. All $\binom{N}{2}$ pairwise cosine similarities are computed in parallel across both Grayskull ASICs via row-sharded HiFi4 matmul $S = \hat{X} \hat{X}^T$ fused directly into **RISC-V Kernel #4** ($H_{ij} = (\operatorname{ReLU}(S_{ij} - \tau))^2$). Only the sparse filtered tensor $H$ crosses PCIe D2H (cutting PCIe readback traffic by **50%**); exact similarities $S_{ij} = \tau + \sqrt{H_{ij}}$ are reconstructed for top-$K$ hits and verified with **exact Smith-Waterman local alignment** (`match=+2, mismatch=-1, gap=-2`) plus ancestral motif scanning (hammerhead core `CUGAUGA`, proto-tRNA T-loop `GUUCGAA`, poly-purine `GAGAGAAG`).
+
+### Module 5: `WetDry-Sim` — Prebiotic Hydrothermal Wet-Dry Cycling Evolution
+Models Darwinian prebiotic selection across alternating **Wet phases (308.15 K)**—where folded stem-loop oligomers resist hydrolytic cleavage while unfolded strands truncate—and **Dry phases (353.15 K)**—where dehydration condensation ligates oligomer fragments under point copying mutation. Every cycle dispatches the entire population's Boltzmann folding evaluation across all **196 Grayskull Tensix cores**.
+
+---
+
+## 5. Four Custom Bare-Metal RISC-V Tensix L1 SRAM Kernels
+
+Each kernel consists of three compiled RISC-V programs (`RISCV_0` NoC reader, `TRISC` SFPU/FPU compute core, `RISCV_1` NoC writer) using **contiguous circular buffers (`c_0..c_7`)** with zero intermediate DRAM spills and cached `Program` descriptors for microsecond dispatch:
+
+![Custom RISC-V Tensix L1 SRAM Kernels](diagrams/03_riscv_tensix_l1_kernels.png)
+
+| Kernel | Source Files | CBs | Fused L1 Operation | e150 (108c) Unfused → Fused | e150 Speedup | e75 (88c) Unfused → Fused | e75 Speedup | Silicon-vs-CPU PCC |
+|---|---|---|---|---|---|---|---|---|
+| **`bp_boltzmann`** | [`kernels/bp_boltzmann_*.cpp`](kernels/bp_boltzmann_compute.cpp) | 4 | $\exp(C \cdot \beta) \odot M$ | 130.6 µs → **44.7 µs** | **2.92×** | 85.7 µs → **52.7 µs** | **1.62×** | **1.000000** |
+| **`quasispecies_step`** | [`kernels/quasispecies_step_*.cpp`](kernels/quasispecies_step_compute.cpp) | 6 | $\operatorname{ReLU}(QX \cdot \bar{f}^{-1} - d X)$ | 104.6 µs → **44.9 µs** | **2.33×** | 110.1 µs → **52.8 µs** | **2.09×** | **0.999981** |
+| **`autocat_rk_step`** | [`kernels/autocat_rk_*.cpp`](kernels/autocat_rk_compute.cpp) | 8 | $\operatorname{ReLU}(C + \Delta t(\Phi + (J - \delta)C))$ | 168.1 µs → **51.3 µs** | **3.28×** | 178.4 µs → **61.8 µs** | **2.89×** | **0.999988** |
+| **`homology_filter`** | [`kernels/homology_filter_*.cpp`](kernels/homology_filter_compute.cpp) | 3 | $(\operatorname{ReLU}(S - \tau))^2$ | 79.5 µs → **38.2 µs** | **2.08×** | 83.8 µs → **43.4 µs** | **1.93×** | **0.999969** |
+
+*(All microbenchmarks measured on `512 × 512` = 256 BF16 tiles averaged over 25 warm iterations from [`data/kernel_benchmarks.json`](data/kernel_benchmarks.json).)*
+
+---
+
+## 6. Empirical Hardware Benchmarks & Scientific Results
+
+All figures below are rendered strictly from live measured hardware outputs in [`data/`](data/).
+
+### 6.1 Custom RISC-V L1 Kernel Fusion Speedups & Numerical Parity
+![RISC-V Kernel Fusion Speedup](plots/01_riscv_kernel_fusion_speedup.png)
+
+### 6.2 Dual-Grayskull 196-Core All-vs-All 4-mer (256-D) Homology Scaling
+Measured across pool sizes $N \in \{256, 512, 1024, 2048, 4096\}$ (up to **8.39 Million sequence pairs**, **8.59 GFLOPs** per pass) from [`data/homology_scaling.csv`](data/homology_scaling.csv):
+
+| Pool Size $N$ | Pairs Evaluated | CPU FP32 (AVX2) | Card 0 e150 (108c) Comp / E2E | Card 1 e75 (88c) Comp / E2E | **Dual 196c (58/42) Comp / E2E** | **Peak Silicon Throughput** | **Speedup vs CPU (Comp / E2E)** |
+|---|---|---|---|---|---|---|---|
+| **256** | 32,640 | 9.70 ms (3.4 Mp/s) | 0.85 ms / 2.47 ms | 1.26 ms / 3.15 ms | 1.39 ms / 3.20 ms | 38.5 Mpairs/s (e150) | 11.4× / 3.92× |
+| **512** | 130,816 | 43.69 ms (3.0 Mp/s) | 3.21 ms / 8.44 ms | 3.35 ms / 8.67 ms | **2.76 ms / 7.45 ms** | **47.4 Mpairs/s** | **15.8× / 5.86×** |
+| **1,024** | 523,776 | 164.18 ms (3.2 Mp/s) | 9.62 ms / 29.32 ms | 11.24 ms / 31.61 ms | **7.50 ms / 25.03 ms** | **69.8 Mpairs/s** | **21.8× / 6.56×** |
+| **2,048** | 2,096,128 | 661.40 ms (3.2 Mp/s) | 35.34 ms / 112.10 ms | 41.09 ms / 119.90 ms | **32.13 ms / 101.52 ms** | **65.2 Mpairs/s** | **20.6× / 6.52×** |
+| **4,096** | 8,386,560 | 2,653.23 ms (3.2 Mp/s) | 144.47 ms / 468.25 ms | 167.89 ms / 500.34 ms | **135.52 ms / 468.65 ms** | **61.9 Mpairs/s** | **19.6× / 5.66×** |
+
+![Dual Grayskull Homology Scaling](plots/02_dual_grayskull_homology_scaling.png)
+
+### 6.3 Eigen Quasispecies Error Catastrophe ($N=256$, $L=48$ nt, $\sigma=10$)
+Executed across 21 mutation rates concurrently on Dual Grayskull (`12` points on e150, `9` points on e75; Silicon-vs-CPU PCC = **0.999999**, [`data/quasispecies_sweep.json`](data/quasispecies_sweep.json)):
+- **Analytical Eigen Threshold:** $\mu_{\text{crit}} = \frac{\ln(10)}{48} = \mathbf{0.0480}$
+- **Empirical Silicon Collapse:** $\mu_{\text{emp}} = \mathbf{0.0420}$ (master fraction drops from $1.000 \to 0.025$ while Shannon diversity saturates at $\log_2(256) = 8.0$ bits!)
+
+![Eigen Error Catastrophe](plots/03_eigen_error_catastrophe.png)
+
+### 6.4 Kauffman RAF Percolation Phase Transition ($N=128$ RNA Oligomers, 13 Catalysis Densities)
+Executed concurrently on Dual Grayskull (`8` densities on e150, `5` on e75 in `594.5 ms` total; [`data/kauffman_raf_sweep.csv`](data/kauffman_raf_sweep.csv)):
+- Below $p = 0.02$: `max_RAF = 0` (subcritical—no self-sustaining autocatalytic closure).
+- At $p = 0.10$: sharp percolation jump **`max_RAF: 10 → 64`** reactions, climbing to **`85`** at $p = 0.24$, coupled with nonlinear biomass amplification integrated by RISC-V Kernel #3!
+
+![Kauffman RAF Percolation](plots/04_kauffman_raf_percolation.png)
+
+### 6.5 Wet-Dry Thermal Cycling Evolution & Thermal Folding Stability
+- **BP-Fold Thermal Sweep (`128 RNA × 3 temps` on Dual 196c):** Warm steady-state execution folds 128 RNA sequences in **22.8 ms (5,600 sequences/sec)** across 196 cores (`74` e150 / `54` e75). Mean MFE shifts from **−77.84 kcal/mol** (278 K cold prebiotic) → **−71.42 kcal/mol** (298 K ambient) → **−53.74 kcal/mol** (353 K hydrothermal vent), with strong linear GC stabilization at every temperature.
+- **Wet-Dry Evolution (`pop=64, 32 cycles` on Dual 196c, `1,160 ms`, `1,184 / 864` card evals):** Starting from a random uniform 36-nt pool (`GC = 49.1%`, `MFE = -32.77 kcal/mol`), alternating wet hydrolysis (308 K) and dry ligation (353 K) drives spontaneous polymer elongation (`36.0 → 42.6 nt`), GC enrichment (`49.1% → 59.4%`), and emergence of multi-stem proto-ribozyme hairpins (`64/64` folded candidates, best evolved MFE = **`-71.10 kcal/mol`**):
+  ```text
+  SEQ: CAGGCCGCAGCUUGCGAAGCCUGAGGACUGCCGACAUCGGUGUCCGGAGCAGACCUGCGAAG
+  STR: (((((((((...))))..)))))(((.(((((((((....)))).))..))).))).(...)
+  ```
+
+![Wet-Dry Evolution and Thermal Folding](plots/05_wetdry_and_thermal_folding.png)
+
+---
+
+## 7. Adversarial Bug Hunt & Enhancement Sweep Report
+
+Following initial implementation, `tt-abiogenesis` underwent a dedicated **Adversarial Bug Hunt** (ASan + UBSan fuzzing, degenerate inputs, NaN/Inf probes, and live Dual-Grayskull silicon audits) and a 4-stage **Hardware Enhancement Sweep**.
+
+![Adversarial Bug Hunt & Enhancement Loop](diagrams/05_verification_adversarial_loop.png)
+
+### 7.1 Real Bugs Discovered & Fixed
+
+| ID | Severity | Discovery Method | Root Cause | Resolution & Verified Outcome |
+|---|---|---|---|---|
+| **BUG-01** | **Critical (Silicon)** | Live Dual-Grayskull Parity Audit (`PCC = -0.9911`) | **BF16 Catastrophic Sub-ULP Cancellation** in RISC-V Kernel #3: computing `(1 - dt * eff_decay) * C + dt * (Phi + J * C)` quantized `1 - 0.00412` on BF16's `1/256` ULP grid around `1.0`, causing net biomass drift to invert sign! | Rewrote `kernels/autocat_rk_compute.cpp` to cancellation-free form: `J_net = J - eff_decay`, `Rate = Phi + J_net * C`, `C_next = ReLU(C + dt * Rate)` (reusing `CB3` ring buffer). **Silicon-vs-CPU PCC jumped from `-0.9911` to `+0.998153`!** |
+| **BUG-02** | **High (Concurrency)** | Architectural audit of `tt-metal v0.55.0` | Spawning `std::async` host threads calling `ttnn::matmul` / `upload_tile_f32` concurrently risks thread-local allocator races in `tt-metal v0.55.0`. | Refactored all dual-card paths to **single-host-thread non-blocking Dual-CQ overlap** (enqueue Card 1 e75 first, immediately enqueue Card 0 e150). 100% deterministic, zero races, 196-core overlap. |
+| **BUG-03** | **High (Numerical)** | Adversarial NaN/Inf Fuzzing (`tests/test_suite.cpp`) | `std::max(NaN, 1.0)` and `std::clamp(NaN, ...)` return `NaN` in C++, allowing `NaN` temperatures, mutation rates, or densities to poison BF16 tensors and RISC-V SFPU tiles. | Added explicit `!std::isfinite()` guards across `safe_boltzmann_beta()`, `fold_sequence_cpu()`, `build_quasispecies_transition_matrix()`, `run_autocatalytic_sim*()`, `run_wet_dry_evolution*()`, and CLI `get_f64()`. |
+| **BUG-04** | **Medium (Correctness)** | Mixed-length FASTA adversarial test | In `Eigen-QS`, computing $D_H = L - S S^T$ for mixed-length clouds yielded non-zero self-distance $(D_H)_{ii} = L - L_i$ for sequences shorter than $L$. | Enforced exact diagonal zeroing `(D_H)_{ii} = 0.0f` on both CPU and Silicon paths. |
+| **BUG-05** | **Medium (CLI Safety)** | Adversarial CLI negative-arg test (`--count -5`) | `std::stoul("-5")` silently wrapped to `4294967291`, risking OOM allocation. | Replaced `std::stoul` with bounds-checked `std::stoll` rejecting negative or out-of-range uint32 arguments cleanly. |
+
+### 7.2 Hardware Enhancement Sweep (Measured Before → After)
+
+1. **Enhancement #1 — Depth-4 Pipelined CQ Waves + Persistent Per-Card Hairpin Mask Cache (`BP-Fold`):** Eliminated per-sequence sync stalls and redundant `M_hairpin` PCIe uploads across temperature sweeps; steady-state folding hit **22.8 ms for 128 RNA sequences (5,600 seq/s)** across 196 cores.
+2. **Enhancement #2 — Dual-Card Concurrent Kauffman RAF Density Sweep:** Upgraded Module 3 from single-card sequential runs to lockstep Dual-Card 58%/42% density sweeping (`594.5 ms` for all 13 densities across 196 cores).
+3. **Enhancement #3 — Full Dual-Grayskull Acceleration of Module 5 (`WetDry-Sim`):** Wired every evolutionary cycle's thermodynamic folding fitness evaluation directly into Dual-Card `fold_batch()`, putting **all 5 research modules** on live 196-core silicon.
+4. **Enhancement #4 — Single-Buffer Filtered PCIe D2H Readback (`Kmer-Homology`):** Kept raw $N \times N$ cosine matrix `d_S` strictly on-device, reading back **only** RISC-V Kernel #4's filtered output `d_F = (ReLU(S - tau))^2` and reconstructing exact $S_{ij} = \tau + \sqrt{F_{ij}}$ for hits. Halved PCIe D2H transfer and host untiling:
+   - **$N=2048$ end-to-end:** `173.35 ms → 101.52 ms` (**1.71× faster**!)
+   - **$N=4096$ end-to-end:** `763.08 ms → 468.64 ms` (**1.63× faster**!)
+   - **Peak silicon compute:** **69.8 Mpairs/s** (**21.8× faster than CPU**) at $N=1024$!
+
+---
+
+## 8. Build, Verification & CLI Reference
+
+### Prerequisites
+- **Portable CPU Build:** Linux + `g++` (C++20) — zero external dependencies.
+- **Dual-Grayskull Hardware Build:** Tenstorrent `tt-metal v0.55.0`, `/usr/bin/clang++-17` with LLVM `libc++`, and `/dev/tenstorrent/{0,1}`.
+
+### Build & Test Commands
+```bash
+# 1. Portable standalone CPU build
+make cpu
+
+# 2. Run 33-test ASan + UBSan adversarial fuzzing suite + CPU biophysical audit
+make test
+
+# 3. Dual Tenstorrent Grayskull hardware build (C++20 + 12 RISC-V Tensix kernels)
+make tt
+
+# 4. Run live 196-core Dual-Grayskull Silicon-vs-CPU parity audit (all 4 kernels + modules + AER=0)
+make test-tt
+
+# 5. Run complete 6-part empirical research & scaling suite (writes data/)
+ARCH_NAME=grayskull TT_METAL_HOME=/path/to/tt-metal ./bin/tt-abiogenesis-tt bench-suite --out-dir data
+```
+
+### CLI Commands
+```bash
+# Inspect live Tenstorrent card telemetry (temp, power, AICLK, voltage, current, PCIe AER)
+./bin/tt-abiogenesis hw-info
+
+# Synthesize a prebiotic RNA/DNA FASTA pool
+./bin/tt-abiogenesis gen-fasta --out data/pool.fasta --count 512 --len 64 --pool mixed --kind rna
+
+# Module 1: Secondary structure folding & Boltzmann partition maps (dual|card0|card1|cpu)
+ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt fold --fasta data/pool.fasta --temp 298.15 --mode dual
+
+# Module 2: Eigen Quasispecies Error Catastrophe sweep
+ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt quasispecies --genotypes 256 --len 48 --sigma 10 --gens 75 --mode dual --json data/qs.json
+
+# Module 3: Kauffman RAF percolation & autocatalytic ODE
+ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt autocat --species 128 --density 0.12 --steps 100 --mode dual --json data/raf.json
+
+# Module 4: Dual-card all-vs-all 4-mer homology + Smith-Waterman alignment + motif scan
+ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt homology --count 1024 --len 64 --k 4 --tau 0.45 --mode dual
+
+# Module 5: Hydrothermal Wet-Dry Thermal Cycling Evolution on 196 Tensix cores
+ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt wetdry --pop 64 --len 36 --cycles 32 --mode dual --json data/wd.json
+
+# Microbenchmark all 4 custom bare-metal RISC-V Tensix L1 kernels on both cards
+ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt bench-kernels --rows 512 --cols 512 --json data/kb.json
+```
+
+---
+
+## 9. Repository Layout
+
+```text
+tt-abiogenesis/
+├── include/
+│   ├── abio_types.hpp              # Biophysical constants, 32-aligned tile types, PCC/RMSE/entropy
+│   ├── seq_codec.hpp               # Fuzz-hardened DNA/RNA FASTA codec, prebiotic pools, tile encoders
+│   ├── abio_engines.hpp            # Portable CPU reference engines for all 5 abiogenesis modules
+│   ├── tt_telemetry.hpp            # Lock-free /sys/class/tenstorrent HWMON & PCIe AER telemetry
+│   └── tt_abio_backend.hpp         # Dual-Grayskull 196-core backend, cached RISC-V programs, dual-CQ
+├── kernels/                        # 12 bare-metal RISC-V Tensix L1 SRAM kernel sources (4 x R/C/W)
+│   ├── bp_boltzmann_{reader,compute,writer}.cpp
+│   ├── quasispecies_step_{reader,compute,writer}.cpp
+│   ├── autocat_rk_{reader,compute,writer}.cpp
+│   └── homology_filter_{reader,compute,writer}.cpp
+├── src/
+│   └── main.cpp                    # Unified CLI, audit harness, and full 6-part bench-suite runner
+├── tests/
+│   └── test_suite.cpp              # 33-test ASan/UBSan adversarial fuzzing & biophysical unit suite
+├── scripts/
+│   ├── generate_diagrams.py        # Offline renderer for Mermaid (.mmd) & dark-theme PNG diagrams
+│   └── generate_plots.py           # Empirical scientific & hardware scaling plot generator
+├── diagrams/                       # 5 Mermaid sources + 5 high-DPI architecture/dataflow PNGs + README
+├── plots/                          # 5 publication-grade empirical hardware & science PNG plots
+├── data/                           # Live measured JSON/CSV benchmarks & synthetic FASTA pools
+├── Makefile                        # Portable CPU, ASan/UBSan, and Dual-Grayskull tt-metal build targets
+├── LICENSE                         # MIT License
+└── README.md                       # Comprehensive scientific & hardware documentation
+```
+
+---
+
+## 10. Reproducing All Datasets, Plots & Diagrams
+
+```bash
+# 1. Regenerate live Dual-Grayskull datasets (data/)
+ARCH_NAME=grayskull TT_METAL_HOME=/path/to/tt-metal ./bin/tt-abiogenesis-tt bench-suite --out-dir data
+
+# 2. Regenerate all 5 architecture diagrams (diagrams/*.mmd + diagrams/*.png)
+python3 scripts/generate_diagrams.py
+
+# 3. Regenerate all 5 empirical scientific & benchmark plots (plots/*.png)
+python3 scripts/generate_plots.py
+```

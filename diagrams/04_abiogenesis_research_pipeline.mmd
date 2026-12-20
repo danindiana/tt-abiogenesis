@@ -1,0 +1,10 @@
+flowchart TD
+    S0["Prebiotic RNA/DNA Pool\nHydrothermal Vent / Random / Proto-Ribozyme\nN Oligomers, Length L (A,C,G,U/T)"]
+    S1["Stage 1: BP-Fold (Tensix Matmul + Kernel #1)\nC = E * W_bp * E^T -> P = exp(C*beta)*M\nExact Nussinov/Stacking DP -> MFE & Hairpins"]
+    S2["Stage 2: Eigen Quasispecies (Tensix Matmul + Kernel #2)\nHamming D = L - S*S^T -> Q(mu)*diag(f)*x\nIdentify Error Threshold mu_crit = ln(sigma)/L"]
+    S3["Stage 3: Kauffman RAF Network (Tensix Matmul + Kernel #3)\nTemplate Complementarity Fwd*Rev^T -> Catalysis K\nHordijk-Steel Max RAF + Nonlinear ODE Integration"]
+    S4["Stage 4: k-mer Homology & Motifs (Dual 196c + Kernel #4)\nAll-vs-All 256-D Cosine X*X^T + Fused Filter\nExact Smith-Waterman + Hammerhead/tRNA Motif Scan"]
+    S5["Stage 5: Wet-Dry Thermal Cycling Evolution\nWet (308K): Fold + Hydrolysis Protection\nDry (353K): Dehydration Ligation + Mutation\nOutput: Evolved High-Stability Proto-Ribozyme"]
+
+    S0 --> S1 --> S2 --> S3 --> S4 --> S5
+    S5 -.->|"Next Evolutionary Epoch"| S1

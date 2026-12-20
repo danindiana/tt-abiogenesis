@@ -1,0 +1,18 @@
+sequenceDiagram
+    participant Host as Host CPU (C++20 Single-Thread Dispatcher)
+    participant E75 as Card 1: Grayskull e75 (88c, 42%, Gen3x4)
+    participant E150 as Card 0: Grayskull e150 (108c, 58%, Gen4x16)
+
+    Host->>Host: Encode DNA/RNA -> 32-aligned Tile Tensors
+    Host->>Host: Compute 58% / 42% Heterogeneous Split (Tile-Aligned)
+    Note over Host,E75: Enqueue slower e75 FIRST (non-blocking CQ)
+    Host->>E75: H2D Upload Bottom 42% Shard + Enqueue HiFi4 Matmul + RISC-V L1 Kernel
+    Note over Host,E150: Immediately enqueue e150 -> TRUE 196-CORE OVERLAP
+    Host->>E150: H2D Upload Top 58% Shard + Enqueue HiFi4 Matmul + RISC-V L1 Kernel
+    par Concurrent 196-Core Silicon Execution
+        E75->>E75: 88 Tensix Cores @ 1000 MHz (L1 Fused Filter)
+        E150->>E150: 108 Tensix Cores @ 1202 MHz (L1 Fused Filter)
+    end
+    Host->>E150: Finish(CQ0) + Single-Buffer D2H Readback (50% PCIe Reduction)
+    Host->>E75: Finish(CQ1) + Single-Buffer D2H Readback
+    Host->>Host: Merge Results + Exact Nussinov DP / Smith-Waterman + AER=0 Check

@@ -1,0 +1,34 @@
+flowchart TB
+    subgraph INPUT["1. Prebiotic Sequence Ingestion & Codec (include/seq_codec.hpp)"]
+        FASTA["Hardened FASTA Parser\nDNA/RNA + IUPAC + Fuzz-Safe"]
+        SYNTH["Prebiotic Pool Synthesizer\nRandom | Vent-GC | Ribozyme | Autocat"]
+        ENC["32x32 Tile Tensor Encoders\nOne-Hot (Lx32) | 3-mer (64-D) | 4-mer (256-D)"]
+    end
+
+    subgraph MODULES["2. Five Abiogenesis Research Engines (include/abio_engines.hpp)"]
+        M1["Module 1: BP-Fold\nContact Map + Boltzmann + Nussinov DP"]
+        M2["Module 2: Eigen-QS\nQuasispecies + Error Catastrophe"]
+        M3["Module 3: Kauffman-RAF\nAutocatalytic ODE + Hordijk-Steel"]
+        M4["Module 4: Kmer-Homology\nAll-vs-All Cosine + Smith-Waterman"]
+        M5["Module 5: WetDry-Sim\nHydrothermal Wet-Dry Evolution"]
+    end
+
+    subgraph SILICON["3. Dual Tenstorrent Grayskull Backend (include/tt_abio_backend.hpp)"]
+        LOCK["flock() UMD Lock + Sysfs Telemetry\nTemp | Power | AICLK | PCIe AER"]
+        C0["Card 0: Grayskull e150\n12x9 = 108 Tensix Cores | 58% Load | Gen4x16"]
+        C1["Card 1: Grayskull e75\n11x8 = 88 Tensix Cores | 42% Load | Gen3x4"]
+        RK["4 Custom Bare-Metal RISC-V L1 Kernels\nbp_boltzmann | quasispecies_step | autocat_rk_step | homology_filter"]
+    end
+
+    subgraph OUT["4. Scientific Outputs & Verification"]
+        AUDIT["CPU-vs-Silicon PCC Audit + ASan/UBSan"]
+        DATA["JSON / CSV / FASTA Datasets & Empirical Plots"]
+    end
+
+    FASTA --> ENC
+    SYNTH --> ENC
+    ENC --> M1 & M2 & M3 & M4 & M5
+    M1 & M2 & M3 & M4 & M5 --> LOCK
+    LOCK --> C0 & C1
+    C0 & C1 --> RK
+    RK --> AUDIT & DATA

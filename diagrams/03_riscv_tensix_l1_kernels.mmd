@@ -1,0 +1,17 @@
+flowchart LR
+    subgraph K1["Kernel #1: bp_boltzmann (4 CBs | 2.92x e150, 1.62x e75 | PCC=1.000000)"]
+        direction LR
+        K1R["RISCV_0 Reader\nCB0=C, CB1=M"] --> K1C["TRISC Compute (L1 SRAM)\nCB2=exp(C*beta)\nCB3=CB2*M"] --> K1W["RISCV_1 Writer\nCB3 -> DRAM"]
+    end
+    subgraph K2["Kernel #2: quasispecies_step (6 CBs | 2.33x e150, 2.09x e75 | PCC=0.999981)"]
+        direction LR
+        K2R["RISCV_0 Reader\nCB0=QX, CB1=X"] --> K2C["TRISC Compute (L1 SRAM)\nCB2=QX*invF, CB3=X*d\nCB4=CB2-CB3, CB5=ReLU"] --> K2W["RISCV_1 Writer\nCB5 -> DRAM"]
+    end
+    subgraph K3["Kernel #3: autocat_rk_step (8 CBs | 3.28x e150, 2.89x e75 | PCC=0.999988)"]
+        direction LR
+        K3R["RISCV_0 Reader\nCB0=C, CB1=J, CB2=Phi"] --> K3C["TRISC Compute (Cancellation-Free)\nCB3=J-d, CB4=CB3*C, CB5=Phi+CB4\nCB6=dt*CB5, CB3=C+CB6, CB7=ReLU"] --> K3W["RISCV_1 Writer\nCB7 -> DRAM"]
+    end
+    subgraph K4["Kernel #4: homology_filter (3 CBs | 2.08x e150, 1.93x e75 | PCC=0.999969)"]
+        direction LR
+        K4R["RISCV_0 Reader\nCB0=S"] --> K4C["TRISC Compute (L1 SRAM)\nCB1=ReLU(S-tau)\nCB2=CB1*CB1"] --> K4W["RISCV_1 Writer\nCB2 -> DRAM"]
+    end

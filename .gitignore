@@ -1,0 +1,11 @@
+bin/
+build/
+*.o
+*.a
+*.so
+*.tmp
+__pycache__/
+.pytest_cache/
+.DS_Store
+generated/
+tt_metal_cache/
