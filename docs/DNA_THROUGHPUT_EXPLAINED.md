@@ -32,7 +32,26 @@ $$\text{Throughput} = \frac{2{,}096{,}128\text{ pairs}}{0.0002438\text{ s}} = \m
 Every one of those 8.60 billion strand-pair comparisons evaluates **$L = 64$ aligned nucleotide positions** (`A==A`, `C==C`, `G==G`, `T==T`):
 $$8.597 \times 10^9\text{ strand pairs/s} \times 64\text{ bases} = \mathbf{550.23 \times 10^9\text{ base comparisons/s}} = \mathbf{550.23\text{ Gbp-pairs/s}}$$
 
-**Real-world scale:** The entire human genome is **~3.2 billion** base pairs long. Comparing `550 billion` base positions per second is roughly equivalent to scanning **~170 human genomes' worth** of fixed-length base-by-base comparisons every second — on just **72 Watts** of combined ASIC power (**`119.4 Mpairs/s/Watt`**).
+#### Biological Scale: How Large Is the Human Genome?
+The complete telomere-to-telomere human reference genome (**T2T-CHM13**) contains:
+- **Haploid (1 copy, 23 chromosomes):** **`~3.06 billion`** base pairs (~**765 MB** at 2 bits/base, or **~3.1 GB** as plain ASCII text `A/C/G/T`)
+- **Diploid (full body cell, 46 chromosomes):** **`~6.1 billion`** base pairs (~**1.5 GB** packed)
+- **Protein-coding fraction:** Only **~1.5%** (~45 million bases, ~20,000 genes) directly encodes proteins; the remaining ~98.5% consists of regulatory elements, non-coding RNAs, introns, and structural repeats.
+
+| Organism | Haploid Genome Size | Raw 2-Bit Size | Dual-Grayskull Equivalent (`550 Gbp/s` Hamming) |
+|---|---|---|---|
+| Proto-ribozyme oligomer (`tt-abiogenesis`) | `64` bases | `16 bytes` | `8.60 billion` comparisons / sec |
+| *E. coli* bacterium | `4.6 million` bp | `1.1 MB` | `~119,600` genome-equivalents / sec (`8.4 µs` each) |
+| Baker's yeast (*S. cerevisiae*) | `12 million` bp | `3.0 MB` | `~45,850` genome-equivalents / sec (`21.8 µs` each) |
+| Fruit fly (*Drosophila*) | `140 million` bp | `35 MB` | `~3,930` genome-equivalents / sec (`0.25 ms` each) |
+| **Human (T2T-CHM13)** | **`3.06 billion` bp** | **`765 MB`** | **`~180` genome-equivalents / sec (`5.6 ms` each)** |
+| Axolotl salamander | `32 billion` bp | `8.0 GB` | `~17.2` genome-equivalents / sec (`58 ms` each) |
+
+**Compared across your hardware modes (for 1 haploid human genome = `3.06 billion` base comparisons):**
+- **Dual Grayskull 1-Hot Hamming (`550 Gbp/s` @ `72 W`):** **~5.6 milliseconds** (~**180 human genomes/sec**, **`119.4 Mpairs/s/W`**)
+- **Dual Grayskull 4-mer Homology + L1 Filter (`245 Gbp/s`):** **~12.5 milliseconds** (~**80 human genomes/sec**)
+- **Host CPU-only (`0.51 Gbp/s`):** **~6.0 seconds** (~**1,070× slower** than Dual Grayskull)
+- **Dual Grayskull DNA Boltzmann Folding (`45.5 kStrands/s` = `2.91 Mbp/s`):** **~17.5 minutes** to fold 3.06 billion bases in 64-nt windows (because folding computes an $L \times L$ pairwise interaction matrix per strand)
 
 ### C. Why the Three DNA Workloads Have Different Rates
 1. **1-Hot Pairwise Hamming (`8,568 – 8,711 Mpairs/s`, `8.8–8.9 TFLOPS`):**  
