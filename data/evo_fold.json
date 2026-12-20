@@ -1,0 +1,15 @@
+{
+  "experiment": "fold",
+  "backend": "Grayskull dev0 (12x9=108c) + Grayskull dev1 (11x8=88c) [DUAL-CARD 196-CORE 58/42]",
+  "generations": 30,
+  "seed_used": 2026,
+  "metric_label": "Stability (-MFE kcal/mol)",
+  "initial_score": 37.382061,
+  "best_score": 67.090149,
+  "improvement_delta": 29.708088,
+  "best_summary": "(1+16)-ES MFE=-65.09 kcal/mol, paired=81%",
+  "best_sequence": "AGCUCUAGGGGUUCGGGGUUUCGUAGAAACCCCGACCCCGGCUU",
+  "best_dot_bracket": "(((.(..((((.((((((((((...)))))))))))))))))).",
+  "compute_ms": 1509.499940,
+  "score_trajectory": [37.382061, 44.602787, 50.648354, 53.143414, 54.602036, 55.883884, 59.750549, 59.750549, 59.750549, 63.169353, 66.568382, 66.568382, 66.568382, 66.568382, 66.568382, 66.568382, 66.568382, 66.568382, 66.568382, 66.568382, 66.568382, 66.568382, 66.568382, 66.568382, 66.568382, 66.568382, 67.090149, 67.090149, 67.090149, 67.090149, 67.090149]
+}

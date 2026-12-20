@@ -7,13 +7,13 @@
 [![Hardware: Dual Tenstorrent Grayskull](https://img.shields.io/badge/Hardware-Dual%20Grayskull%20e150%20%2B%20e75%20(196%20Cores)-f78166?style=for-the-badge)](diagrams/02_dual_grayskull_sharding.png)
 [![C++20 + RISC-V Tensix](https://img.shields.io/badge/Stack-C%2B%2B20%20%2B%20Bare--Metal%20RISC--V%20Tensix-58a6ff?style=for-the-badge)](diagrams/03_riscv_tensix_l1_kernels.png)
 [![Verified Parity](https://img.shields.io/badge/Silicon%20PCC-0.9982%20--%201.0000-3fb950?style=for-the-badge)](plots/01_riscv_kernel_fusion_speedup.png)
-[![ASan + UBSan](https://img.shields.io/badge/ASan%20%2B%20UBSan-44%2F44%20PASS%20(0%20Leaks)-bc8cff?style=for-the-badge)](diagrams/05_verification_adversarial_loop.png)
+[![ASan + UBSan](https://img.shields.io/badge/ASan%20%2B%20UBSan-55%2F55%20PASS%20(0%20Leaks)-bc8cff?style=for-the-badge)](diagrams/05_verification_adversarial_loop.png)
 [![Ratatui TUI](https://img.shields.io/badge/TUI-Ratatui%200.30.2%20%2B%20C99%20FFI-39c5cf?style=for-the-badge)](diagrams/06_ten_paper_ratatui_architecture.png)
 [![License: MIT](https://img.shields.io/badge/License-MIT-d29922?style=for-the-badge)](LICENSE)
 
-**`tt-abiogenesis` v2.0** is a polyglot (**C++20 + Bare-Metal RISC-V Tensix + C99 FFI + Rust Ratatui TUI**) computational origin-of-life (abiogenesis) research platform engineered for **Dual Tenstorrent Grayskull ASICs** (**Grayskull e150: 108 RISC-V Tensix cores** + **Grayskull e75: 88 RISC-V Tensix cores** = **196 Tensix cores, 196 MB on-chip L1 SRAM, 16 GB LPDDR4**), synthesizing best-of-breed algorithms from **10 landmark peer-reviewed papers** in computational abiogenesis and RNA biophysics.
+**`tt-abiogenesis` v2.1** is a polyglot (**C++20 + Bare-Metal RISC-V Tensix + C99 FFI + Rust Ratatui TUI**) computational origin-of-life (abiogenesis) research platform engineered for **Dual Tenstorrent Grayskull ASICs** (**Grayskull e150: 108 RISC-V Tensix cores** + **Grayskull e75: 88 RISC-V Tensix cores** = **196 Tensix cores, 196 MB on-chip L1 SRAM, 16 GB LPDDR4**), synthesizing best-of-breed algorithms from **10 landmark peer-reviewed papers** in computational abiogenesis and RNA biophysics.
 
-By recasting six foundational mathematical models of prebiotic DNA/RNA chemistry and evolution into **32×32 BFLOAT16 tile matrix multiplications (HiFi4)** and **four custom bare-metal RISC-V Tensix L1 SRAM fused kernels**, `tt-abiogenesis` achieves up to **71.2 Million sequence pairs/sec** (**22.9× faster than host AVX2 CPU**) on all-vs-all 4-mer homology screening, **3.28× single-pass L1 kernel fusion speedups** with **0.999951–1.000000 Pearson correlation (PCC)** against FP32 CPU references, **44/44 ASan+UBSan adversarial tests**, live **6-tab Ratatui terminal dashboards** driven directly by physical dual-Grayskull silicon, and **zero PCIe AER hardware errors**.
+By recasting six foundational mathematical models of prebiotic DNA/RNA chemistry and evolution—plus **per-experiment Evolutionary Search, OS-entropy Randomization, and Dual-Grayskull Monte-Carlo Ensembles**—into **32×32 BFLOAT16 tile matrix multiplications (HiFi4)** and **four custom bare-metal RISC-V Tensix L1 SRAM fused kernels**, `tt-abiogenesis` achieves up to **71.2 Million sequence pairs/sec** (**22.9× faster than host AVX2 CPU**) on all-vs-all 4-mer homology screening, **3.28× single-pass L1 kernel fusion speedups** with **0.999951–1.000000 Pearson correlation (PCC)** against FP32 CPU references, **55/55 ASan+UBSan adversarial tests**, live **7-tab Ratatui terminal dashboards** driven directly by physical dual-Grayskull silicon, and **zero PCIe AER hardware errors**.
 
 ---
 
@@ -58,6 +58,7 @@ How did disordered prebiotic pools of short nucleic acid oligomers (RNA/DNA) tra
 | **4** | **Ancestral Motif & Homology (`Kmer-Homology`)** | All-vs-all 3-mer (64-D) / 4-mer (256-D) L2 cosine similarity + exact Smith-Waterman + motif scan | 58%/42% Row-Sharded Dual-Card HiFi4 Matmul $S = X X^T$ + **RISC-V Kernel #4** + Single-Buffer D2H |
 | **5** | **Hot-Spring Wet-Dry Protocells (`WetDry-Sim`)** | Wet (308 K) folding/hydrolysis + Dry (353 K) templated ligation + duplex $T_m$ melting + lipid vesicles | Full-population Dual-Card 196-core `BP-Fold` fitness evaluation per cycle across 32+ epochs |
 | **6** | **RNA Neutral Networks (`Neutral-Net`)** | Schuster et al. (1994) 1-mutant genotype-phenotype neighborhood: base-pair distance, $\rho$, $\epsilon$ | Full 1-mutant neighborhood folded concurrently across Dual Grayskull 196 cores (`23.6 ms` / 120 mutants) |
+| **7** | **Monte-Carlo & Evolutionary Search (`MC / Evo`)** | Randomized multi-world ensembles (Mean, 95% CI, P5/P50/P95, $P_{\text{phase}}$) + per-experiment Evolutionary Search (`(1+16)-ES`, SA, Adaptive Walks) | Batched $M \times 16$ Monte-Carlo folds & parallel `(1+16)-ES` mutation batches sharded 58%/42% across 196 cores |
 
 > **Research Integrity & Biosecurity Note:** `tt-abiogenesis` is a strictly theoretical, computational origin-of-life and biophysical mathematics simulator operating exclusively on synthetic random/hydrothermal nucleotide pools and abstract canonical structural motifs (e.g., GNRA tetraloops, GC hairpins, proto-tRNA T-loops, and theoretical 7-nt hammerhead core patterns). It contains no pathogenic sequences, no wet-lab synthesis protocols, and no dual-use biological design tooling.
 
@@ -189,27 +190,39 @@ Executed across 21 mutation rates concurrently on Dual Grayskull (`12` points on
 
 ![Wet-Dry Evolution and Thermal Folding](plots/05_wetdry_and_thermal_folding.png)
 
+### 6.6 Monte-Carlo Randomized Ensembles & Per-Experiment Evolutionary Search (v2.1)
+Every experiment in `tt-abiogenesis` now supports **reproducible or OS-entropy randomization** (`--seed <S>`, `--randomize`), an **experiment-specific Evolutionary Search** (`--evolve-search` or `evo-search`), and a **Dual-Grayskull Monte-Carlo Ensemble Simulator** (`monte-carlo`) reporting Mean ± 95% CI, StdDev, P5/Median/P95 quantiles, 10-bin sample histograms, and phase-transition probabilities:
+
+- **Dual-Grayskull Monte-Carlo `BP-Fold` (`32` randomized worlds = 512 RNA strands folded in one 58/42 batched pass, [`data/mc_fold.json`](data/mc_fold.json)):** `Mean = -51.59 ± 0.47 kcal/mol` (`95% CI [-52.05, -51.12]`, `P5 = -53.40`, `P95 = -49.70`, `Pr[MFE < -45 kcal/mol] = 100.0%`) in **`1.52 s`** across all 196 cores (`297/215` card split).
+- **Dual-Grayskull Monte-Carlo `Kauffman-RAF` (`32` randomized graphs at critical $p=0.10$, [`data/mc_raf.json`](data/mc_raf.json)):** `Mean = 25.5 ± 5.2 reactions` (`95% CI [20.3, 30.7]`, `min=5`, `median=21`, `max=56`, `Pr[RAF > 0] = 100.0%`) in **`580.1 ms`**.
+- **Dual-Grayskull `(1+16)-ES` Evolutionary Folding Search (`30` generations, [`data/evo_fold.json`](data/evo_fold.json)):** Mutates and evaluates 16 candidate RNA offspring concurrently across 196 cores per generation, optimizing folding stability (`-MFE`) from **`37.38 → 67.09 kcal/mol` (`+29.71 kcal/mol` gain, `81%` base-paired)** in **`1.51 s`**.
+- **Kauffman-RAF Topology Evolutionary Search (`p=0.06` sub-critical regime, [`data/evo_raf.json`](data/evo_raf.json)):** Rewires catalytic edges via evolutionary search to grow maximal RAF closure from **`29 → 56` reactions** (`CAF=5`, `irrRAF=1`, a **51-reaction cyclic bootstrap gap**!).
+
+![Monte-Carlo Ensembles and Evolutionary Search](plots/07_monte_carlo_and_evo_search.png)
+
 ---
 
 ## 7. Interactive Ratatui Rust TUI Workbench (`tt-abio-tui`)
 
-`tt-abiogenesis` v2.0 ships a compiled, zero-subprocess-overhead **Ratatui (`0.30.2`) + Crossterm (`0.29`)** terminal research dashboard linked directly to `lib/libtt_abio_capi.so` (CPU) or `lib/libtt_abio_capi_tt.so` (**Live Dual Tenstorrent Grayskull 196-core silicon**)!
+`tt-abiogenesis` v2.1 ships a compiled, zero-subprocess-overhead **Ratatui (`0.30.2`) + Crossterm (`0.29`)** terminal research dashboard linked directly to `lib/libtt_abio_capi.so` (CPU) or `lib/libtt_abio_capi_tt.so` (**Live Dual Tenstorrent Grayskull 196-core silicon**)!
 
 ### Features & Interactive Controls
-- **Built-In Plain-English Guide on Every Tab:** Each of the 6 tabs opens with a live **"Plain-English Guide: What This Tab Is Doing"** banner explaining the origin-of-life experiment and what the metrics mean without jargon (press `h` or `?` anytime to hide/show it for extra chart height).
-- **Live Dual-Grayskull Telemetry Header:** Polls lock-free sysfs telemetry for Card 0 (e150) & Card 1 (e75) every 500 ms (Temperature, Power, AICLK, Voltage, Current, PCIe AER = 0) alongside an active mode badge.
+- **Built-In Plain-English Guide on Every Tab:** Each of the 7 tabs opens with a live **"Plain-English Guide: What This Tab Is Doing"** banner explaining the origin-of-life experiment and what the metrics mean without jargon (press `h` or `?` anytime to hide/show it for extra chart height).
+- **Live Dual-Grayskull Telemetry Header:** Polls lock-free sysfs telemetry for Card 0 (e150) & Card 1 (e75) every 500 ms (Temperature, Power, AICLK, Voltage, Current, PCIe AER = 0) alongside active mode and seed badges (`SEED: FIXED` vs `SEED: RANDOM`).
+- **One-Key Randomization, Evolutionary Search & Monte-Carlo:** Press **`s`** to toggle reproducible fixed seeds vs. fresh OS-entropy random seeds on every run; press **`e`** on any experiment tab to launch an Evolutionary Search optimizing that experiment; press **`m`** to cycle all 7 Monte-Carlo/Evo targets on Tab 7!
 - **Zero-Restart Hardware Switching:** Press `0` (CPU FP32), `1` (Card 0 e150 108c), `2` (Card 1 e75 88c), or `3` (Dual 196c 58/42) on the fly!
 
-### Plain-English Guide: What Each of the 6 TUI Tabs Is Doing
+### Plain-English Guide: What Each of the 7 TUI Tabs Is Doing
 
 | Tab | Hotkey | What It's Doing (In Plain English) |
 |---|---|---|
-| **`[1] Overview & Silicon`** | `F1` | **Mission Control:** Watches both Tenstorrent AI cards (196 mini-processors) in real time — temperature, power, clock speed, and hardware error counters — and benchmarks our 4 custom bare-metal math shortcuts against standard chip ops. |
-| **`[2] BP-Fold & Neutral-Net`** | `F2` | **How RNA Folds & Survives Typos:** Like molecular origami, RNA folds onto itself into loops — **MFE** tells you how tightly folded it is (more negative = stronger). Below, we inject 80 single-letter typos across both cards to test **Robustness** (keeping its shape despite typos) vs. **Evolvability** (discovering brand-new shapes). Press `t` for water temperature or `d` to switch DNA/RNA. |
-| **`[3] Eigen Quasispecies`** | `F3` | **The Copying-Error Cliff:** Early life copied molecules sloppily without modern repair enzymes. This sweeps the per-letter mistake rate ($\mu$): below the tipping point the winning "master" strand survives, but past the cliff genetic information dissolves into random noise. |
-| **`[4] Kauffman RAF & Vaidya`** | `F4` | **Teamwork vs. Selfishness in the Primordial Soup:** The left chart tests how dense chemical "helper links" must get before molecules spontaneously form a self-sustaining cycle (green bars jump at the percolation tipping point). The right panel pits a cooperative helper-chain ($A \to B \to C \to A$) against lone selfish copiers competing for shared food — teamwork wins overwhelmingly. |
-| **`[5] 4-mer Homology`** | `F5` | **Molecular Family Tree & Ancient Signatures:** Compares every DNA/RNA strand in the pool against every other strand simultaneously across all 196 Tenstorrent cores (split 58%/42% between cards) to find hidden relatives, verifies top matches letter-by-letter, and hunts for ancient catalytic ribozyme motifs. |
-| **`[6] Wet-Dry Protocells`** | `F6` | **Volcanic Hot-Spring Evolution:** Simulates early-Earth tidal hot springs cycling between warm water (fragile unfolded strands break apart) and hot dry films (strands glue together into longer chains inside tiny lipid bubbles called *protocells*). Watch strands elongate, balance GC% so double strands can still unzip at 80 °C, and evolve complex folded proto-ribozymes. |
+| **`[1] Overview & Silicon`** | `F1` | **Mission Control:** Watches both Tenstorrent AI cards (196 mini-processors) live — temperature, power, clock speed, and hardware error counters — and benchmarks our 4 custom bare-metal math shortcuts against standard chip ops. |
+| **`[2] BP-Fold & Neutral-Net`** | `F2` | **How RNA Folds & Survives Typos:** Like molecular origami, RNA folds onto itself into loops — **MFE** tells you how tightly folded it is (more negative = stronger). Below, we inject 80 single-letter typos across both cards to test **Robustness** (keeping its shape despite typos) vs. **Evolvability** (discovering brand-new shapes). Press `t` for water temperature, `d` for DNA/RNA, or `e` to evolve a super-stable fold. |
+| **`[3] Eigen Quasispecies`** | `F3` | **The Copying-Error Cliff:** Early life copied molecules sloppily without modern repair enzymes. This sweeps the per-letter mistake rate ($\mu$): below the tipping point the winning "master" strand survives, but past the cliff genetic information dissolves into random noise. Press `e` to evolve a more error-resilient fitness landscape. |
+| **`[4] Kauffman RAF & Vaidya`** | `F4` | **Teamwork vs. Selfishness in the Primordial Soup:** The left chart tests how dense chemical "helper links" must get before molecules spontaneously form a self-sustaining cycle (green bars jump at the percolation tipping point). The right panel pits a cooperative helper-chain ($A \to B \to C \to A$) against lone selfish copiers competing for shared food — teamwork wins overwhelmingly. Press `e` to evolve catalytic wiring. |
+| **`[5] 4-mer Homology`** | `F5` | **Molecular Family Tree & Ancient Signatures:** Compares every DNA/RNA strand in the pool against every other strand simultaneously across all 196 Tenstorrent cores (split 58%/42% between cards) to find hidden relatives, verifies top matches letter-by-letter, and hunts for ancient catalytic ribozyme motifs. Press `e` for convergent motif search. |
+| **`[6] Wet-Dry Protocells`** | `F6` | **Volcanic Hot-Spring Evolution:** Simulates early-Earth tidal hot springs cycling between warm water (fragile unfolded strands break apart) and hot dry films (strands glue together into longer chains inside tiny lipid bubbles called *protocells*). Press `e` to run a hyperparameter evolutionary search over hot-spring physics! |
+| **`[7] Monte-Carlo/Evo`** | `F7` | **Monte-Carlo & Evolutionary Search Lab:** Runs dozens of independently randomized origin-of-life worlds to measure exact averages, 95% confidence intervals, quantiles, 10-bin distributions, and phase-transition probabilities — paired side-by-side with live Evolutionary Search optimization trajectories & best evolved RNA folds. Press `m` to cycle all 7 experiments, `r` to re-run, `s` for fresh random seeds! |
 
 ### Launch & Headless CI Render Verification
 ```bash
@@ -219,7 +232,7 @@ make tui && ./bin/tt-abio-tui
 # Build & launch Live Dual-Grayskull 196-Core Ratatui TUI
 make tui-tt && ARCH_NAME=grayskull TT_METAL_HOME=/path/to/tt-metal ./bin/tt-abio-tui-tt
 
-# Headless 6-tab render verification via Ratatui TestBackend (140x40)
+# Headless 7-tab render verification via Ratatui TestBackend (140x40)
 ./bin/tt-abio-tui --cpu-only --check-render --dump-preview
 ARCH_NAME=grayskull TT_METAL_HOME=/path/to/tt-metal ./bin/tt-abio-tui-tt --check-render
 ```
@@ -266,13 +279,13 @@ Following initial implementation, `tt-abiogenesis` underwent a dedicated **Adver
 # 1. Portable standalone CPU build
 make cpu
 
-# 2. Run 33-test ASan + UBSan adversarial fuzzing suite + CPU biophysical audit
+# 2. Run 55-test ASan + UBSan adversarial fuzzing suite + CPU biophysical audit + Rust tests
 make test
 
 # 3. Dual Tenstorrent Grayskull hardware build (C++20 + 12 RISC-V Tensix kernels)
 make tt
 
-# 4. Run live 196-core Dual-Grayskull Silicon-vs-CPU parity audit (all 4 kernels + modules + AER=0)
+# 4. Run live 196-core Dual-Grayskull Silicon-vs-CPU parity audit + 7-tab TUI render verification
 make test-tt
 
 # 5. Run complete 6-part empirical research & scaling suite (writes data/)
@@ -299,8 +312,20 @@ ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt autocat --species 
 # Module 4: Dual-card all-vs-all 4-mer homology + Smith-Waterman alignment + motif scan
 ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt homology --count 1024 --len 64 --k 4 --tau 0.45 --mode dual
 
-# Module 5: Hydrothermal Wet-Dry Thermal Cycling Evolution on 196 Tensix cores
-ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt wetdry --pop 64 --len 36 --cycles 32 --mode dual --json data/wd.json
+# Module 5: Hydrothermal Wet-Dry Thermal Cycling Evolution on 196 Tensix cores (supports --seed, --randomize, --evolve-search)
+ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt wetdry --pop 64 --len 36 --cycles 32 --randomize --mode dual --json data/wd.json
+
+# Module 6: Schuster (1994) RNA Neutral-Network 1-Mutant Explorer (supports --seed, --randomize, --evolve-search)
+ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt neutral-net --max-mutants 120 --mode dual --json data/nn.json
+
+# Module 3C: Vaidya (2012) Cooperative vs Selfish RNA Race (supports --seed, --randomize, --noise)
+ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt coop-race --species 128 --noise 0.05 --randomize --mode dual
+
+# Standalone Evolutionary Search across any experiment (fold|quasispecies|raf|homology|wetdry|neutral)
+ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt evo-search --target fold --gens 30 --seed 2026 --mode dual --json data/evo_fold.json
+
+# Standalone Monte-Carlo Randomized Ensemble across any experiment (fold|quasispecies|raf|coop|homology|wetdry|neutral)
+ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt monte-carlo --target fold --trials 32 --seed 2026 --mode dual --json data/mc_fold.json
 
 # Microbenchmark all 4 custom bare-metal RISC-V Tensix L1 kernels on both cards
 ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt bench-kernels --rows 512 --cols 512 --json data/kb.json
@@ -329,14 +354,14 @@ tt-abiogenesis/
 │   └── tt_abio_capi.cpp            # C99 FFI implementation (builds CPU & Dual-Grayskull .so)
 ├── rust/
 │   ├── Cargo.toml                  # Rust workspace
-│   └── crates/tt-abio-tui/         # Ratatui 0.30.2 + Crossterm 0.29 6-tab interactive TUI + TestBackend CI
+│   └── crates/tt-abio-tui/         # Ratatui 0.30.2 + Crossterm 0.29 7-tab interactive TUI + TestBackend CI
 ├── tests/
-│   └── test_suite.cpp              # 44-test ASan/UBSan adversarial fuzzing & 10-paper invariant suite
+│   └── test_suite.cpp              # 55-test ASan/UBSan adversarial fuzzing, evo-search & Monte-Carlo suite
 ├── scripts/
 │   ├── generate_diagrams.py        # Offline renderer for 6 Mermaid (.mmd) & dark-theme PNG diagrams
-│   └── generate_plots.py           # Empirical scientific & hardware scaling plot generator (6 PNGs)
+│   └── generate_plots.py           # Empirical scientific & hardware scaling plot generator (7 PNGs)
 ├── diagrams/                       # 6 Mermaid sources + 6 high-DPI architecture/dataflow PNGs + README
-├── plots/                          # 6 publication-grade empirical hardware & science PNG plots
+├── plots/                          # 7 publication-grade empirical hardware & science PNG plots
 ├── data/                           # Live measured JSON/CSV benchmarks & synthetic FASTA pools
 ├── Makefile                        # Portable CPU, C-ABI, Ratatui TUI, ASan/UBSan & Dual-Grayskull builds
 ├── LICENSE                         # MIT License
@@ -351,9 +376,9 @@ tt-abiogenesis/
 # 1. Regenerate live Dual-Grayskull datasets (data/)
 ARCH_NAME=grayskull TT_METAL_HOME=/path/to/tt-metal ./bin/tt-abiogenesis-tt bench-suite --out-dir data
 
-# 2. Regenerate all 5 architecture diagrams (diagrams/*.mmd + diagrams/*.png)
+# 2. Regenerate all 6 architecture diagrams (diagrams/*.mmd + diagrams/*.png)
 python3 scripts/generate_diagrams.py
 
-# 3. Regenerate all 5 empirical scientific & benchmark plots (plots/*.png)
+# 3. Regenerate all 7 empirical scientific & benchmark plots (plots/*.png)
 python3 scripts/generate_plots.py
 ```

@@ -343,6 +343,64 @@ def plot_06_vaidya_and_neutral_net():
     plt.close(fig)
 
 
+# ============================================================================
+# Plot 7: Dual-Grayskull Monte-Carlo Ensembles & Evolutionary Search
+# ============================================================================
+def plot_07_monte_carlo_and_evo_search():
+    with open(os.path.join(DATA_DIR, "mc_fold.json")) as f:
+        mc_fold = json.load(f)
+    with open(os.path.join(DATA_DIR, "mc_raf.json")) as f:
+        mc_raf = json.load(f)
+    with open(os.path.join(DATA_DIR, "evo_fold.json")) as f:
+        evo_fold = json.load(f)
+    with open(os.path.join(DATA_DIR, "evo_raf.json")) as f:
+        evo_raf = json.load(f)
+
+    fig, axes = plt.subplots(1, 3, figsize=(17.2, 5.8), dpi=180)
+    fig.patch.set_facecolor(BG)
+    fig.suptitle("v2.1 Monte-Carlo Randomized Ensembles & Evolutionary Search — Dual Tenstorrent Grayskull (196 Cores)",
+                 color=TEXT, fontsize=14.4, fontweight="bold", y=0.98)
+
+    # Panel 1: Monte-Carlo BP-Fold MFE distribution
+    ax1 = axes[0]
+    s1 = np.array(mc_fold["samples"])
+    ax1.hist(s1, bins=10, color=CYAN, alpha=0.78, edgecolor=BG, linewidth=1.0)
+    ax1.axvline(mc_fold["mean"], color=YELLOW, linewidth=2.2, label=f"Mean = {mc_fold['mean']:.2f} kcal/mol")
+    ax1.axvspan(mc_fold["ci95_low"], mc_fold["ci95_high"], color=YELLOW, alpha=0.22,
+                label=f"95% CI [{mc_fold['ci95_low']:.2f}, {mc_fold['ci95_high']:.2f}]")
+    style_ax(ax1, f"MC Ensemble: BP-Fold ({mc_fold['trials']} Worlds, 196c)",
+             "Pool Mean Folding MFE (kcal/mol)", "Randomized Trial Count")
+    ax1.legend(facecolor=BG, edgecolor=BORDER, labelcolor=TEXT, fontsize=8.3, loc="upper left")
+
+    # Panel 2: Monte-Carlo Kauffman-RAF distribution
+    ax2 = axes[1]
+    s2 = np.array(mc_raf["samples"])
+    ax2.hist(s2, bins=10, color=GREEN, alpha=0.78, edgecolor=BG, linewidth=1.0)
+    ax2.axvline(mc_raf["mean"], color=ORANGE, linewidth=2.2, label=f"Mean = {mc_raf['mean']:.1f} rxns")
+    ax2.axvspan(mc_raf["ci95_low"], mc_raf["ci95_high"], color=ORANGE, alpha=0.22,
+                label=f"95% CI [{mc_raf['ci95_low']:.1f}, {mc_raf['ci95_high']:.1f}]")
+    style_ax(ax2, f"MC Ensemble: Kauffman RAF p=0.10 ({mc_raf['trials']} Worlds)",
+             "Maximal RAF Set Size (Reactions)", "Randomized Trial Count")
+    ax2.legend(facecolor=BG, edgecolor=BORDER, labelcolor=TEXT, fontsize=8.3, loc="upper right")
+
+    # Panel 3: Dual-Grayskull (1+16)-ES Fold & RAF Topology Evolutionary Search
+    ax3 = axes[2]
+    t_fold = np.arange(len(evo_fold["score_trajectory"]))
+    t_raf  = np.arange(len(evo_raf["score_trajectory"]))
+    ax3.plot(t_fold, evo_fold["score_trajectory"], "o-", color=PURPLE, linewidth=2.5, markersize=4.5,
+             label=f"BP-Fold (1+16)-ES on 196c (+{evo_fold['improvement_delta']:.1f} kcal/mol)")
+    ax3.fill_between(t_fold, evo_fold["score_trajectory"], min(evo_fold["score_trajectory"]) - 2, color=PURPLE, alpha=0.12)
+    ax3.plot(t_raf, evo_raf["score_trajectory"], "s--", color=TEAL, linewidth=2.3, markersize=4.8,
+             label=f"RAF Topology Search p=0.06 (29→56 rxns)")
+    style_ax(ax3, "Evolutionary Search Trajectories (Seed=2026)",
+             "Evolutionary Generation", "Objective Score (-MFE kcal/mol / RAF Size)")
+    ax3.legend(facecolor=BG, edgecolor=BORDER, labelcolor=TEXT, fontsize=8.3, loc="lower right")
+
+    plt.tight_layout(rect=[0, 0, 1, 0.92])
+    plt.savefig(os.path.join(PLOT_DIR, "07_monte_carlo_and_evo_search.png"), facecolor=BG, dpi=180)
+    plt.close(fig)
+
+
 if __name__ == "__main__":
     plot_01_kernel_fusion()
     plot_02_homology_scaling()
@@ -350,4 +408,5 @@ if __name__ == "__main__":
     plot_04_kauffman_raf()
     plot_05_wetdry_and_folding()
     plot_06_vaidya_and_neutral_net()
-    print("Generated 6 empirical scientific & benchmark plots in plots/ successfully.")
+    plot_07_monte_carlo_and_evo_search()
+    print("Generated 7 empirical scientific & benchmark plots in plots/ successfully.")

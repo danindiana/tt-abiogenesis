@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <limits>
 #include <numeric>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -204,6 +205,14 @@ struct Rng64 {
     }
 };
 
+// Resolve user seed: 0 -> draw fresh non-deterministic OS entropy; nonzero -> deterministic reproducible seed
+inline uint64_t resolve_seed(uint64_t seed) {
+    if (seed != 0) return seed;
+    std::random_device rd;
+    uint64_t s = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
+    return (s == 0) ? 0x9E3779B97F4A7C15ULL : s;
+}
+
 // Represents a single DNA or RNA polymer sequence
 struct SequenceRecord {
     std::string          id;
@@ -343,6 +352,69 @@ struct NeutralNetworkResult {
     double      structural_evolvability = 0.0; // unique_structures / neighbors
     double      mean_bp_distance = 0.0;
     double      mean_delta_mfe_kcal = 0.0;
+    double      compute_ms = 0.0;
+    std::string backend_name = "cpu";
+};
+
+// Unified Evolutionary Search / Simulated-Annealing / Neutral-Walk Result (all 6 experiments)
+struct EvoSearchResult {
+    std::string experiment;
+    uint32_t    generations = 0;
+    uint64_t    seed_used = 0;
+    double      initial_score = 0.0;
+    double      best_score = 0.0;
+    double      improvement_delta = 0.0;
+    std::string metric_label;
+    std::string best_summary;
+    std::string best_sequence;
+    std::string best_dot_bracket;
+    std::vector<double> score_trajectory;
+    double      compute_ms = 0.0;
+    std::string backend_name = "cpu";
+};
+
+// Module 7 output: Monte-Carlo Randomized Ensemble Simulation Report (any of the 6 experiments)
+enum class ExperimentTarget : uint8_t {
+    Fold         = 0,
+    Quasispecies = 1,
+    Raf          = 2,
+    CoopRace     = 3,
+    Homology     = 4,
+    WetDry       = 5,
+    NeutralNet   = 6,
+};
+
+inline const char* experiment_target_name(ExperimentTarget t) {
+    switch (t) {
+        case ExperimentTarget::Fold:         return "fold";
+        case ExperimentTarget::Quasispecies: return "quasispecies";
+        case ExperimentTarget::Raf:          return "raf";
+        case ExperimentTarget::CoopRace:     return "coop";
+        case ExperimentTarget::Homology:     return "homology";
+        case ExperimentTarget::WetDry:       return "wetdry";
+        case ExperimentTarget::NeutralNet:   return "neutral-net";
+    }
+    return "fold";
+}
+
+struct MonteCarloReport {
+    std::string experiment;
+    std::string metric_name;
+    std::string phase_criterion;
+    uint32_t    trials = 0;
+    uint64_t    base_seed = 0;
+    double      mean = 0.0;
+    double      std_dev = 0.0;
+    double      ci95_low = 0.0;
+    double      ci95_high = 0.0;
+    double      min_val = 0.0;
+    double      p05 = 0.0;
+    double      median = 0.0;
+    double      p95 = 0.0;
+    double      max_val = 0.0;
+    double      phase_transition_prob = 0.0; // fraction of trials crossing biophysical threshold
+    std::vector<double>   samples;
+    std::vector<uint32_t> hist_counts;       // 10-bin histogram for TUI BarChart
     double      compute_ms = 0.0;
     std::string backend_name = "cpu";
 };

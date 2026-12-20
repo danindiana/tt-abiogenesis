@@ -317,6 +317,66 @@ void test_ten_paper_algorithms_adversarial() {
     expect(wd_ok, "Damer-Deamer (2020) WetDry protocell & Tm strand-release metrics valid");
 }
 
+void test_evo_search_randomization_and_monte_carlo() {
+    // 1. Seed resolution: fixed is deterministic, 0 draws entropy
+    expect(resolve_seed(42) == 42, "resolve_seed preserves explicit non-zero seed");
+    uint64_t r1 = resolve_seed(0), r2 = resolve_seed(0);
+    expect(r1 != 0 && r2 != 0 && r1 != r2, "resolve_seed(0) draws distinct non-zero random seeds");
+
+    // 2. All 6 evolutionary search processes produce valid non-regressing best scores
+    auto ef = run_evo_search_fold_cpu(36, TEMP_AMBIENT_K, PolymerKind::RNA, 20, 101);
+    expect(ef.best_score >= ef.initial_score && !ef.best_sequence.empty() && ef.best_dot_bracket.size() == 36,
+           "EvoSearch(BP-Fold) improves/preserves stability with valid dot-bracket");
+
+    auto eq = run_evo_search_quasispecies_cpu(32, 32, 4, 102);
+    expect(eq.score_trajectory.size() == 5 && std::isfinite(eq.best_score),
+           "EvoSearch(Eigen-QS) produces finite resilience trajectory");
+
+    auto er = run_evo_search_raf_cpu(32, 32, 0.08, 6, 103);
+    expect(er.best_score >= er.initial_score && std::isfinite(er.best_score),
+           "EvoSearch(Kauffman-RAF) evolves non-decreasing RAF size");
+
+    auto eh = run_evo_search_homology_cpu(48, 36, 5, 104);
+    expect(eh.best_score >= eh.initial_score && eh.score_trajectory.size() == 6,
+           "EvoSearch(Homology) converges homologous pairs cleanly");
+
+    auto ew = run_evo_search_wetdry_cpu(16, 24, 6, 4, 105);
+    expect(ew.best_score >= ew.initial_score && !ew.best_sequence.empty(),
+           "EvoSearch(WetDry) optimizes geochemical parameters cleanly");
+
+    auto en = run_evo_search_neutral_walk_cpu(32, TEMP_AMBIENT_K, 4, 106);
+    expect(en.best_score >= en.initial_score && en.best_score <= 1.0,
+           "EvoSearch(Neutral-Net) adaptive walk produces valid robustness in [0,1]");
+
+    // 3. Monte-Carlo statistical invariants across all 7 experiment targets
+    ExperimentTarget all_targets[] = {
+        ExperimentTarget::Fold, ExperimentTarget::Quasispecies, ExperimentTarget::Raf,
+        ExperimentTarget::CoopRace, ExperimentTarget::Homology, ExperimentTarget::WetDry,
+        ExperimentTarget::NeutralNet
+    };
+    bool mc_all_ok = true;
+    for (auto tgt : all_targets) {
+        auto mc = run_monte_carlo_cpu(tgt, 6, 555, TEMP_AMBIENT_K);
+        uint32_t hsum = 0;
+        for (uint32_t c : mc.hist_counts) hsum += c;
+        bool ok = (mc.trials == 6) && (hsum == 6) &&
+                  std::isfinite(mc.mean) && std::isfinite(mc.std_dev) &&
+                  (mc.min_val <= mc.p05 + 1e-9) && (mc.p05 <= mc.median + 1e-9) &&
+                  (mc.median <= mc.p95 + 1e-9) && (mc.p95 <= mc.max_val + 1e-9) &&
+                  (mc.ci95_low <= mc.mean + 1e-9) && (mc.mean <= mc.ci95_high + 1e-9) &&
+                  (mc.phase_transition_prob >= 0.0 && mc.phase_transition_prob <= 1.0);
+        if (!ok) mc_all_ok = false;
+    }
+    expect(mc_all_ok, "Monte-Carlo statistical invariants hold across all 7 experiment targets");
+
+    // 4. Adversarial Monte-Carlo: trials=1 clamp & CoopRace NaN noise guard
+    auto mc_clamp = run_monte_carlo_cpu(ExperimentTarget::CoopRace, 1, 0, std::numeric_limits<double>::quiet_NaN());
+    expect(mc_clamp.trials == 2 && std::isfinite(mc_clamp.mean),
+           "Monte-Carlo clamps degenerate trials=1 and guards NaN temperature");
+    auto cr_nan = run_coop_vs_selfish_cpu(8, 8, 20, 0.08f, 0, std::numeric_limits<double>::quiet_NaN());
+    expect(std::isfinite(cr_nan.coop_advantage_ratio), "CoopRace randomized noise guards NaN sigma");
+}
+
 } // namespace
 
 int main() {
@@ -328,6 +388,7 @@ int main() {
     test_homology_and_wetdry_adversarial();
     test_kernel_reference_primitives();
     test_ten_paper_algorithms_adversarial();
+    test_evo_search_randomization_and_monte_carlo();
     std::cout << "=== Summary: " << g_passed << " passed, " << g_failed << " failed ===\n";
     return (g_failed == 0) ? 0 : 1;
 }

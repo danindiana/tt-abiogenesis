@@ -825,7 +825,9 @@ inline CoopVsSelfishResult run_coop_vs_selfish_cpu(
     uint32_t n_coop = 16,
     uint32_t n_self = 16,
     uint32_t steps = 120,
-    float dt = 0.08f)
+    float dt = 0.08f,
+    uint64_t seed = 0,
+    double noise_sigma = 0.0)
 {
     auto t0 = std::chrono::steady_clock::now();
     CoopVsSelfishResult res;
@@ -837,15 +839,27 @@ inline CoopVsSelfishResult run_coop_vs_selfish_cpu(
     if (N == 0) return res;
     if (!std::isfinite(dt) || dt <= 0.0f) dt = 0.08f;
     dt = std::clamp(dt, 0.005f, 0.5f);
+    if (!std::isfinite(noise_sigma) || noise_sigma < 0.0) noise_sigma = 0.0;
+    noise_sigma = std::clamp(noise_sigma, 0.0, 0.6);
 
     std::vector<float> K_mat;
     uint32_t N_pad = 0;
     build_coop_vs_selfish_matrix(n_coop, n_self, K_mat, N_pad);
 
     std::vector<float> c(N_pad, 0.0f), phi(N_pad, 0.0f);
+    Rng64 rng(seed != 0 ? seed : 2012ULL);
     for (uint32_t i = 0; i < N; ++i) {
-        c[i]   = 0.25f; // symmetric initial concentrations
+        double jitter = (noise_sigma > 0.0) ? std::clamp(1.0 + noise_sigma * rng.normal01(), 0.25, 2.2) : 1.0;
+        c[i]   = static_cast<float>(0.25 * jitter);
         phi[i] = 0.015f;
+    }
+    if (noise_sigma > 0.0) {
+        for (uint32_t i = 0; i < N; ++i) {
+            for (uint32_t j = 0; j < N; ++j) {
+                float& v = K_mat[static_cast<size_t>(i) * N_pad + j];
+                if (v > 0.0f) v = static_cast<float>(std::max(0.05, v * (1.0 + 0.5 * noise_sigma * rng.normal01())));
+            }
+        }
     }
 
     const float base_decay = 0.05f;
@@ -1617,6 +1631,532 @@ inline WetDryEvolutionResult run_wet_dry_evolution_cpu(
     res.best_mfe_kcal    = global_best_mfe;
     res.compute_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return res;
+}
+
+// ============================================================================
+// EVOLUTIONARY SEARCH & RANDOMIZATION PROCESSES (ALL 6 EXPERIMENTS)
+// ============================================================================
+
+// 1. BP-Fold Evolutionary Simulated-Annealing Ribozyme Search:
+//    Evolves a random RNA/DNA sequence via Metropolis-Hastings point mutations &
+//    complementary-stem swaps to maximize thermodynamic stability (-MFE) + p_MFE!
+inline EvoSearchResult run_evo_search_fold_cpu(
+    uint32_t seq_len = 44,
+    double temperature_k = TEMP_AMBIENT_K,
+    PolymerKind kind = PolymerKind::RNA,
+    uint32_t generations = 60,
+    uint64_t seed = 0)
+{
+    auto t0 = std::chrono::steady_clock::now();
+    EvoSearchResult res;
+    res.experiment   = "fold";
+    res.metric_label = "Stability (-MFE kcal/mol)";
+    res.generations  = generations;
+    res.seed_used    = resolve_seed(seed);
+    res.backend_name = "cpu_fp32";
+
+    seq_len = std::clamp<uint32_t>(seq_len, 16, 128);
+    Rng64 rng(res.seed_used);
+    SequenceRecord cur = generate_prebiotic_pool(1, seq_len, PrebioticPoolType::RandomUniform, kind, res.seed_used)[0];
+    FoldingResult cur_f = fold_sequence_cpu(cur, temperature_k);
+    double cur_score = -cur_f.mfe_kcal + 2.0 * cur_f.mfe_probability;
+
+    SequenceRecord best = cur;
+    FoldingResult best_f = cur_f;
+    double best_score = cur_score;
+    res.initial_score = cur_score;
+    res.score_trajectory.reserve(generations + 1);
+    res.score_trajectory.push_back(best_score);
+
+    for (uint32_t g = 0; g < generations; ++g) {
+        // Cooling schedule for Metropolis-Hastings Simulated Annealing
+        double sa_temp = 2.5 * std::pow(0.08, static_cast<double>(g) / std::max<uint32_t>(1, generations));
+        SequenceRecord cand = cur;
+        uint32_t n_muts = (g < generations / 2) ? 2u : 1u;
+        for (uint32_t m = 0; m < n_muts; ++m) {
+            uint32_t p = rng.uniform_u32(seq_len);
+            cand.bases[p] = static_cast<uint8_t>((cand.bases[p] + 1 + rng.uniform_u32(3)) & 3u);
+        }
+        FoldingResult cf = fold_sequence_cpu(cand, temperature_k);
+        double cs = -cf.mfe_kcal + 2.0 * cf.mfe_probability;
+        double delta = cs - cur_score;
+        if (delta >= 0.0 || rng.uniform01() < std::exp(delta / std::max(sa_temp, 1e-4))) {
+            cur = std::move(cand);
+            cur_f = std::move(cf);
+            cur_score = cs;
+            if (cur_score > best_score) {
+                best = cur;
+                best_f = cur_f;
+                best_score = cur_score;
+            }
+        }
+        res.score_trajectory.push_back(best_score);
+    }
+
+    res.best_score = best_score;
+    res.improvement_delta = best_score - res.initial_score;
+    res.best_sequence = best.to_string();
+    res.best_dot_bracket = best_f.dot_bracket;
+    res.best_summary = "MFE=" + std::to_string(best_f.mfe_kcal).substr(0, 6) +
+                       " kcal/mol, paired=" + std::to_string(static_cast<int>(best_f.paired_fraction * 100.0)) +
+                       "%, loops=" + std::to_string(best_f.stem_loop_count);
+    res.compute_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return res;
+}
+
+// 2. Eigen-QS Evolutionary Resilience Search:
+//    Evolves genotype cloud & mutation-tolerant master architecture to maximize
+//    master-sequence survival across the critical error-threshold window!
+inline EvoSearchResult run_evo_search_quasispecies_cpu(
+    uint32_t genotypes = 64,
+    uint32_t seq_len = 40,
+    uint32_t generations = 16,
+    uint64_t seed = 0)
+{
+    auto t0 = std::chrono::steady_clock::now();
+    EvoSearchResult res;
+    res.experiment   = "quasispecies";
+    res.metric_label = "Critical Error Threshold (mu_emp)";
+    res.generations  = generations;
+    res.seed_used    = resolve_seed(seed);
+    res.backend_name = "cpu_fp32";
+
+    genotypes = std::clamp<uint32_t>(genotypes, 16, 256);
+    seq_len   = std::clamp<uint32_t>(seq_len, 16, 64);
+    Rng64 rng(res.seed_used);
+    std::vector<double> mus = {0.0, 0.02, 0.035, 0.05, 0.065, 0.08, 0.10, 0.14};
+
+    double cur_sigma = 6.0;
+    auto eval_cfg = [&](double sigma, uint64_t s) {
+        auto cloud = generate_quasispecies_cloud(genotypes, seq_len, PolymerKind::RNA, s);
+        auto r = run_quasispecies_sweep_cpu(cloud, sigma, 45, mus);
+        double area = 0.0;
+        for (const auto& pt : r.curve) area += pt.master_fraction;
+        return std::make_pair(r.empirical_error_threshold + 0.01 * area, r);
+    };
+
+    auto [best_sc, best_r] = eval_cfg(cur_sigma, res.seed_used);
+    double best_sigma = cur_sigma;
+    res.initial_score = best_r.empirical_error_threshold;
+    res.score_trajectory.push_back(best_r.empirical_error_threshold);
+
+    for (uint32_t g = 0; g < generations; ++g) {
+        double cand_sigma = std::clamp(best_sigma + rng.normal01() * 3.0, 2.0, 20.0);
+        auto [sc, r] = eval_cfg(cand_sigma, res.seed_used + g * 1337ULL + 17ULL);
+        if (sc > best_sc) {
+            best_sc = sc;
+            best_r = r;
+            best_sigma = cand_sigma;
+        }
+        res.score_trajectory.push_back(best_r.empirical_error_threshold);
+    }
+
+    res.best_score = best_r.empirical_error_threshold;
+    res.improvement_delta = res.best_score - res.initial_score;
+    res.best_summary = "sigma=" + std::to_string(best_sigma).substr(0, 5) +
+                       ", emp_mu=" + std::to_string(best_r.empirical_error_threshold).substr(0, 6) +
+                       " vs theo=" + std::to_string(best_r.theoretical_error_threshold).substr(0, 6);
+    res.compute_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return res;
+}
+
+// 3. Kauffman-RAF Evolutionary Catalysis-Graph Search:
+//    Mutates sequence oligomer pool to discover high-RAF autocatalytic networks
+//    even at sparse subcritical catalysis density p = 0.06!
+inline EvoSearchResult run_evo_search_raf_cpu(
+    uint32_t species = 64,
+    uint32_t seq_len = 36,
+    double density = 0.06,
+    uint32_t generations = 18,
+    uint64_t seed = 0)
+{
+    auto t0 = std::chrono::steady_clock::now();
+    EvoSearchResult res;
+    res.experiment   = "raf";
+    res.metric_label = "Maximal RAF Set Size";
+    res.generations  = generations;
+    res.seed_used    = resolve_seed(seed);
+    res.backend_name = "cpu_fp32";
+
+    species = std::clamp<uint32_t>(species, 16, 128);
+    seq_len = std::clamp<uint32_t>(seq_len, 16, 64);
+    Rng64 rng(res.seed_used);
+
+    auto best_pool = generate_prebiotic_pool(species, seq_len, PrebioticPoolType::RandomUniform, PolymerKind::RNA, res.seed_used);
+    auto best_r = run_autocatalytic_sim_cpu(best_pool, density, 35, 0.05f, res.seed_used);
+    double best_score = static_cast<double>(best_r.max_raf_size);
+    res.initial_score = best_score;
+    res.score_trajectory.push_back(best_score);
+
+    for (uint32_t g = 0; g < generations; ++g) {
+        auto cand = best_pool;
+        // Evolutionary operator: replace 15% of strands with reverse-complements of active strands + point noise
+        uint32_t swaps = std::max<uint32_t>(2, species / 7);
+        for (uint32_t k = 0; k < swaps; ++k) {
+            uint32_t src = rng.uniform_u32(species);
+            uint32_t dst = rng.uniform_u32(species);
+            cand[dst].bases = reverse_complement(cand[src].bases);
+            for (uint8_t& b : cand[dst].bases) {
+                if (rng.uniform01() < 0.08) b = static_cast<uint8_t>((b + 1 + rng.uniform_u32(3)) & 3u);
+            }
+        }
+        auto r = run_autocatalytic_sim_cpu(cand, density, 35, 0.05f, res.seed_used);
+        double sc = static_cast<double>(r.max_raf_size);
+        if (sc >= best_score) {
+            best_score = sc;
+            best_r = r;
+            best_pool = std::move(cand);
+        }
+        res.score_trajectory.push_back(best_score);
+    }
+
+    res.best_score = best_score;
+    res.improvement_delta = best_score - res.initial_score;
+    res.best_summary = "p=" + std::to_string(density).substr(0, 4) +
+                       " | RAF=" + std::to_string(best_r.max_raf_size) +
+                       ", CAF=" + std::to_string(best_r.max_caf_size) +
+                       ", irrRAF=" + std::to_string(best_r.irr_raf_size);
+    res.compute_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return res;
+}
+
+// 4. Kmer-Homology Evolutionary Motif-Convergence Search:
+//    Evolves a random pool under motif-templating selection and tracks convergent
+//    homologous pair density & Smith-Waterman alignment scores!
+inline EvoSearchResult run_evo_search_homology_cpu(
+    uint32_t count = 96,
+    uint32_t seq_len = 48,
+    uint32_t generations = 15,
+    uint64_t seed = 0)
+{
+    auto t0 = std::chrono::steady_clock::now();
+    EvoSearchResult res;
+    res.experiment   = "homology";
+    res.metric_label = "Homologous Pairs > tau=0.45";
+    res.generations  = generations;
+    res.seed_used    = resolve_seed(seed);
+    res.backend_name = "cpu_fp32";
+
+    count = std::clamp<uint32_t>(count, 32, 256);
+    seq_len = std::clamp<uint32_t>(seq_len, 24, 96);
+    Rng64 rng(res.seed_used);
+
+    auto pop = generate_prebiotic_pool(count, seq_len, PrebioticPoolType::RandomUniform, PolymerKind::RNA, res.seed_used);
+    auto init_hm = run_homology_search_cpu(pop, 4, 0.45f, 5);
+    res.initial_score = static_cast<double>(init_hm.pairs_above_threshold);
+    double best_score = res.initial_score;
+    auto best_hm = init_hm;
+    res.score_trajectory.push_back(best_score);
+
+    for (uint32_t g = 0; g < generations; ++g) {
+        // Recombine & mutate top-motif / top-GC oligomers into next generation
+        uint32_t elites = std::max<uint32_t>(4, count / 8);
+        for (uint32_t i = elites; i < count; ++i) {
+            if (rng.uniform01() < 0.35) {
+                uint32_t p1 = rng.uniform_u32(elites);
+                uint32_t p2 = rng.uniform_u32(elites);
+                uint32_t cut = 1 + rng.uniform_u32(seq_len - 1);
+                for (uint32_t pos = 0; pos < cut; ++pos) pop[i].bases[pos] = pop[p1].bases[pos];
+                for (uint32_t pos = cut; pos < seq_len; ++pos) pop[i].bases[pos] = pop[p2].bases[pos];
+                for (uint8_t& b : pop[i].bases) {
+                    if (rng.uniform01() < 0.04) b = static_cast<uint8_t>((b + 1 + rng.uniform_u32(3)) & 3u);
+                }
+            }
+        }
+        auto hm = run_homology_search_cpu(pop, 4, 0.45f, 5);
+        double sc = static_cast<double>(hm.pairs_above_threshold);
+        if (sc > best_score) { best_score = sc; best_hm = hm; }
+        res.score_trajectory.push_back(sc);
+    }
+
+    res.best_score = best_score;
+    res.improvement_delta = best_score - res.initial_score;
+    res.best_summary = "hits=" + std::to_string(best_hm.pairs_above_threshold) +
+                       ", top_SW=" + std::to_string(best_hm.top_hits.empty() ? 0 : best_hm.top_hits[0].sw_score);
+    res.compute_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return res;
+}
+
+// 5. WetDry-Sim Evolutionary Geochemical Parameter Search:
+//    Searches (hydrolysis, ligation, mutation) geochemical space to maximize
+//    proto-ribozyme folding stability (-best_MFE) under hot-spring wet-dry cycling!
+inline EvoSearchResult run_evo_search_wetdry_cpu(
+    uint32_t pop_size = 32,
+    uint32_t seq_len = 32,
+    uint32_t cycles = 14,
+    uint32_t generations = 12,
+    uint64_t seed = 0)
+{
+    auto t0 = std::chrono::steady_clock::now();
+    EvoSearchResult res;
+    res.experiment   = "wetdry";
+    res.metric_label = "Best Evolved Ribozyme (-MFE kcal/mol)";
+    res.generations  = generations;
+    res.seed_used    = resolve_seed(seed);
+    res.backend_name = "cpu_fp32";
+
+    Rng64 rng(res.seed_used);
+    double best_h = 0.14, best_l = 0.16, best_m = 0.015;
+    auto eval_env = [&](double h, double l, double m, uint64_t s) {
+        auto init = generate_prebiotic_pool(pop_size, seq_len, PrebioticPoolType::RandomUniform, PolymerKind::RNA, s);
+        return run_wet_dry_evolution_cpu(init, cycles, h, l, m, 308.15, 353.15, s);
+    };
+
+    auto best_wd = eval_env(best_h, best_l, best_m, res.seed_used);
+    double best_score = -best_wd.best_mfe_kcal;
+    res.initial_score = best_score;
+    res.score_trajectory.push_back(best_score);
+
+    for (uint32_t g = 0; g < generations; ++g) {
+        double ch = std::clamp(best_h + 0.05 * rng.normal01(), 0.02, 0.35);
+        double cl = std::clamp(best_l + 0.06 * rng.normal01(), 0.04, 0.45);
+        double cm = std::clamp(best_m + 0.006 * rng.normal01(), 0.002, 0.05);
+        auto wd = eval_env(ch, cl, cm, res.seed_used + g * 97ULL + 1ULL);
+        double sc = -wd.best_mfe_kcal;
+        if (sc > best_score) {
+            best_score = sc; best_wd = wd;
+            best_h = ch; best_l = cl; best_m = cm;
+        }
+        res.score_trajectory.push_back(best_score);
+    }
+
+    res.best_score = best_score;
+    res.improvement_delta = best_score - res.initial_score;
+    res.best_sequence = best_wd.best_sequence;
+    res.best_dot_bracket = best_wd.best_dot_bracket;
+    res.best_summary = "hyd=" + std::to_string(best_h).substr(0, 4) +
+                       ", lig=" + std::to_string(best_l).substr(0, 4) +
+                       ", mu=" + std::to_string(best_m).substr(0, 5) +
+                       " -> MFE=" + std::to_string(best_wd.best_mfe_kcal).substr(0, 6);
+    res.compute_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return res;
+}
+
+// 6. Neutral-Net Adaptive Neutral Walk (Schuster et al. 1994):
+//    Walks along neutral/near-neutral neighbors (d_bp <= 2) maximizing mutational
+//    robustness rho while preserving the secondary structure!
+inline EvoSearchResult run_evo_search_neutral_walk_cpu(
+    uint32_t seq_len = 36,
+    double temperature_k = TEMP_AMBIENT_K,
+    uint32_t walk_steps = 12,
+    uint64_t seed = 0)
+{
+    auto t0 = std::chrono::steady_clock::now();
+    EvoSearchResult res;
+    res.experiment   = "neutral-net";
+    res.metric_label = "Mutational Robustness (rho)";
+    res.generations  = walk_steps;
+    res.seed_used    = resolve_seed(seed);
+    res.backend_name = "cpu_fp32";
+
+    seq_len = std::clamp<uint32_t>(seq_len, 16, 64);
+    Rng64 rng(res.seed_used);
+    SequenceRecord cur = generate_prebiotic_pool(1, seq_len, PrebioticPoolType::ProtoRibozymePool, PolymerKind::RNA, res.seed_used)[0];
+    auto cur_nn = run_neutral_network_cpu(cur, temperature_k, 48, res.seed_used);
+
+    double best_score = cur_nn.mutational_robustness;
+    SequenceRecord best = cur;
+    auto best_nn = cur_nn;
+    res.initial_score = best_score;
+    res.score_trajectory.push_back(best_score);
+
+    for (uint32_t step = 0; step < walk_steps; ++step) {
+        auto nbs = generate_one_mutant_neighbors(cur, 24, res.seed_used + step * 53ULL);
+        // Find a near-neutral neighbor (d_bp <= 2) with higher robustness
+        bool moved = false;
+        for (uint32_t k = 0; k < std::min<size_t>(nbs.size(), 6); ++k) {
+            uint32_t pick = rng.uniform_u32(static_cast<uint32_t>(nbs.size()));
+            auto nf = fold_sequence_cpu(nbs[pick], temperature_k);
+            if (base_pair_distance(cur_nn.focal_dot_bracket, nf.dot_bracket) <= 2) {
+                auto cand_nn = run_neutral_network_cpu(nbs[pick], temperature_k, 48, res.seed_used + step * 997ULL + k);
+                if (cand_nn.mutational_robustness >= cur_nn.mutational_robustness) {
+                    cur = nbs[pick];
+                    cur_nn = cand_nn;
+                    moved = true;
+                    if (cur_nn.mutational_robustness > best_score) {
+                        best_score = cur_nn.mutational_robustness;
+                        best = cur;
+                        best_nn = cur_nn;
+                    }
+                    break;
+                }
+            }
+        }
+        (void)moved;
+        res.score_trajectory.push_back(best_score);
+    }
+
+    res.best_score = best_score;
+    res.improvement_delta = best_score - res.initial_score;
+    res.best_sequence = best.to_string();
+    res.best_dot_bracket = best_nn.focal_dot_bracket;
+    res.best_summary = "rho=" + std::to_string(best_nn.mutational_robustness).substr(0, 5) +
+                       ", eps=" + std::to_string(best_nn.structural_evolvability).substr(0, 5) +
+                       ", MFE=" + std::to_string(best_nn.focal_mfe_kcal).substr(0, 6);
+    res.compute_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return res;
+}
+
+// ============================================================================
+// MODULE 7: Monte-Carlo Randomized Ensemble Simulation & Statistical Summary
+// ============================================================================
+
+inline MonteCarloReport summarize_monte_carlo(
+    const std::string& experiment,
+    const std::string& metric_name,
+    const std::string& phase_criterion,
+    const std::vector<double>& samples,
+    uint32_t phase_hits,
+    uint64_t base_seed,
+    const std::string& backend_name,
+    double compute_ms)
+{
+    MonteCarloReport rep;
+    rep.experiment      = experiment;
+    rep.metric_name     = metric_name;
+    rep.phase_criterion = phase_criterion;
+    rep.trials          = static_cast<uint32_t>(samples.size());
+    rep.base_seed       = base_seed;
+    rep.samples         = samples;
+    rep.backend_name    = backend_name;
+    rep.compute_ms      = compute_ms;
+    rep.hist_counts.assign(10, 0);
+    if (samples.empty()) return rep;
+
+    double sum = 0.0;
+    for (double v : samples) sum += v;
+    rep.mean = sum / static_cast<double>(samples.size());
+
+    double var = 0.0;
+    if (samples.size() > 1) {
+        for (double v : samples) {
+            double d = v - rep.mean;
+            var += d * d;
+        }
+        var /= static_cast<double>(samples.size() - 1);
+    }
+    rep.std_dev = std::sqrt(std::max(0.0, var));
+    double se = rep.std_dev / std::sqrt(static_cast<double>(samples.size()));
+    rep.ci95_low  = rep.mean - 1.96 * se;
+    rep.ci95_high = rep.mean + 1.96 * se;
+
+    std::vector<double> sorted = samples;
+    std::sort(sorted.begin(), sorted.end());
+    auto pct = [&](double q) {
+        double pos = std::clamp(q, 0.0, 1.0) * static_cast<double>(sorted.size() - 1);
+        size_t lo = static_cast<size_t>(std::floor(pos));
+        size_t hi = std::min(lo + 1, sorted.size() - 1);
+        double frac = pos - static_cast<double>(lo);
+        return sorted[lo] * (1.0 - frac) + sorted[hi] * frac;
+    };
+    rep.min_val = sorted.front();
+    rep.p05     = pct(0.05);
+    rep.median  = pct(0.50);
+    rep.p95     = pct(0.95);
+    rep.max_val = sorted.back();
+    rep.phase_transition_prob = static_cast<double>(phase_hits) / static_cast<double>(samples.size());
+
+    double span = rep.max_val - rep.min_val;
+    for (double v : samples) {
+        uint32_t bin = (span > 1e-12)
+            ? std::min<uint32_t>(9, static_cast<uint32_t>(((v - rep.min_val) / span) * 10.0))
+            : 4;
+        rep.hist_counts[bin]++;
+    }
+    return rep;
+}
+
+inline MonteCarloReport run_monte_carlo_cpu(
+    ExperimentTarget target,
+    uint32_t trials = 24,
+    uint64_t seed = 0,
+    double temp_k = TEMP_AMBIENT_K)
+{
+    auto t0 = std::chrono::steady_clock::now();
+    trials = std::clamp<uint32_t>(trials, 2, 256);
+    uint64_t bseed = resolve_seed(seed);
+
+    std::vector<double> samples;
+    samples.reserve(trials);
+    uint32_t phase_hits = 0;
+    std::string metric_name, phase_crit;
+
+    for (uint32_t m = 0; m < trials; ++m) {
+        uint64_t tseed = bseed + static_cast<uint64_t>(m) * 0x9E3779B97F4A7C15ULL;
+        switch (target) {
+            case ExperimentTarget::Fold: {
+                metric_name = "Mean Folding MFE (kcal/mol)";
+                phase_crit  = "Pr[MFE < -45 kcal/mol]";
+                auto pool = generate_prebiotic_pool(16, 48, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::RNA, tseed);
+                double avg = 0.0;
+                for (const auto& s : pool) avg += fold_sequence_cpu(s, temp_k).mfe_kcal;
+                avg /= static_cast<double>(pool.size());
+                samples.push_back(avg);
+                if (avg < -45.0) phase_hits++;
+                break;
+            }
+            case ExperimentTarget::Quasispecies: {
+                metric_name = "Empirical Error Threshold (mu_crit)";
+                phase_crit  = "Pr[mu_crit >= 0.035]";
+                auto cloud = generate_quasispecies_cloud(48, 40, PolymerKind::RNA, tseed);
+                std::vector<double> mus = {0.0, 0.015, 0.03, 0.045, 0.06, 0.08, 0.11};
+                Rng64 trng(tseed);
+                double sigma = std::clamp(10.0 + 2.0 * trng.normal01(), 4.0, 18.0);
+                auto r = run_quasispecies_sweep_cpu(cloud, sigma, 40, mus);
+                samples.push_back(r.empirical_error_threshold);
+                if (r.empirical_error_threshold >= 0.035) phase_hits++;
+                break;
+            }
+            case ExperimentTarget::Raf: {
+                metric_name = "Maximal RAF Set Size (p=0.10)";
+                phase_crit  = "Pr[Self-Sustaining RAF > 0]";
+                auto pool = generate_prebiotic_pool(64, 36, PrebioticPoolType::AutocatalyticPairs, PolymerKind::RNA, tseed);
+                auto r = run_autocatalytic_sim_cpu(pool, 0.10, 40, 0.05f, tseed);
+                samples.push_back(static_cast<double>(r.max_raf_size));
+                if (r.has_self_sustaining_raf) phase_hits++;
+                break;
+            }
+            case ExperimentTarget::CoopRace: {
+                metric_name = "Cooperative Advantage Ratio (x)";
+                phase_crit  = "Pr[Coop Outcompetes Selfish > 10x]";
+                auto r = run_coop_vs_selfish_cpu(16, 16, 90, 0.08f, tseed, 0.25);
+                samples.push_back(r.coop_advantage_ratio);
+                if (r.coop_advantage_ratio > 10.0) phase_hits++;
+                break;
+            }
+            case ExperimentTarget::Homology: {
+                metric_name = "Homologous Pairs > tau=0.45";
+                phase_crit  = "Pr[Cluster Hits >= 200]";
+                auto pool = generate_prebiotic_pool(128, 48, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::RNA, tseed);
+                auto r = run_homology_search_cpu(pool, 4, 0.45f, 5);
+                samples.push_back(static_cast<double>(r.pairs_above_threshold));
+                if (r.pairs_above_threshold >= 200) phase_hits++;
+                break;
+            }
+            case ExperimentTarget::WetDry: {
+                metric_name = "Best Evolved Ribozyme MFE (kcal/mol)";
+                phase_crit  = "Pr[Evolved MFE < -40 kcal/mol]";
+                auto init = generate_prebiotic_pool(24, 32, PrebioticPoolType::RandomUniform, PolymerKind::RNA, tseed);
+                auto r = run_wet_dry_evolution_cpu(init, 12, 0.14, 0.16, 0.015, 308.15, 353.15, tseed);
+                samples.push_back(r.best_mfe_kcal);
+                if (r.best_mfe_kcal < -40.0) phase_hits++;
+                break;
+            }
+            case ExperimentTarget::NeutralNet: {
+                metric_name = "Mutational Robustness (rho)";
+                phase_crit  = "Pr[Robustness rho >= 0.40]";
+                auto focal = generate_prebiotic_pool(1, 36, PrebioticPoolType::ProtoRibozymePool, PolymerKind::RNA, tseed)[0];
+                auto r = run_neutral_network_cpu(focal, temp_k, 48, tseed);
+                samples.push_back(r.mutational_robustness);
+                if (r.mutational_robustness >= 0.40) phase_hits++;
+                break;
+            }
+        }
+    }
+
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return summarize_monte_carlo(experiment_target_name(target), metric_name, phase_crit,
+                                 samples, phase_hits, bseed, "cpu_fp32", ms);
 }
 
 } // namespace abio

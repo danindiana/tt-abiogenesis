@@ -211,9 +211,11 @@ public:
         uint32_t n_self = 16,
         uint32_t steps = 120,
         float dt = 0.08f,
-        DualRunTelemetry* tel = nullptr)
+        DualRunTelemetry* tel = nullptr,
+        uint64_t seed = 0,
+        double noise_sigma = 0.0)
     {
-        auto r = run_coop_vs_selfish_cpu(n_coop, n_self, steps, dt);
+        auto r = run_coop_vs_selfish_cpu(n_coop, n_self, steps, dt, seed, noise_sigma);
         if (tel) { tel->mode_name = r.backend_name; tel->total_ms = r.compute_ms; }
         return r;
     }
@@ -226,6 +228,40 @@ public:
         DualRunTelemetry* tel = nullptr)
     {
         auto r = run_neutral_network_cpu(focal, temperature_k, max_neighbors, seed);
+        if (tel) { tel->mode_name = r.backend_name; tel->total_ms = r.compute_ms; }
+        return r;
+    }
+
+    EvoSearchResult run_evo_search(
+        ExperimentTarget target,
+        uint32_t generations = 24,
+        uint64_t seed = 0,
+        double temp_k = TEMP_AMBIENT_K,
+        PolymerKind kind = PolymerKind::RNA,
+        DualRunTelemetry* tel = nullptr)
+    {
+        EvoSearchResult r;
+        switch (target) {
+            case ExperimentTarget::Fold:         r = run_evo_search_fold_cpu(44, temp_k, kind, generations, seed); break;
+            case ExperimentTarget::Quasispecies: r = run_evo_search_quasispecies_cpu(64, 40, std::min(generations, 20u), seed); break;
+            case ExperimentTarget::Raf:          r = run_evo_search_raf_cpu(64, 36, 0.06, std::min(generations, 24u), seed); break;
+            case ExperimentTarget::CoopRace:     r = run_evo_search_raf_cpu(64, 36, 0.08, std::min(generations, 24u), seed); break;
+            case ExperimentTarget::Homology:     r = run_evo_search_homology_cpu(96, 48, std::min(generations, 20u), seed); break;
+            case ExperimentTarget::WetDry:       r = run_evo_search_wetdry_cpu(32, 32, 12, std::min(generations, 14u), seed); break;
+            case ExperimentTarget::NeutralNet:   r = run_evo_search_neutral_walk_cpu(36, temp_k, std::min(generations, 14u), seed); break;
+        }
+        if (tel) { tel->mode_name = r.backend_name; tel->total_ms = r.compute_ms; }
+        return r;
+    }
+
+    MonteCarloReport run_monte_carlo(
+        ExperimentTarget target,
+        uint32_t trials = 24,
+        uint64_t seed = 0,
+        double temp_k = TEMP_AMBIENT_K,
+        DualRunTelemetry* tel = nullptr)
+    {
+        auto r = run_monte_carlo_cpu(target, trials, seed, temp_k);
         if (tel) { tel->mode_name = r.backend_name; tel->total_ms = r.compute_ms; }
         return r;
     }
@@ -1518,16 +1554,20 @@ public:
         uint32_t n_self = 16,
         uint32_t steps = 120,
         float dt = 0.08f,
-        DualRunTelemetry* tel = nullptr)
+        DualRunTelemetry* tel = nullptr,
+        uint64_t seed = 0,
+        double noise_sigma = 0.0)
     {
         auto t0 = Clock::now();
         if (!ready_ || active_mode_ == CardSelectMode::CpuOnly || (n_coop + n_self) == 0) {
-            auto r = run_coop_vs_selfish_cpu(n_coop, n_self, steps, dt);
+            auto r = run_coop_vs_selfish_cpu(n_coop, n_self, steps, dt, seed, noise_sigma);
             if (tel) { tel->mode_name = r.backend_name; tel->total_ms = r.compute_ms; }
             return r;
         }
         if (!std::isfinite(dt) || dt <= 0.0f) dt = 0.08f;
         dt = std::clamp(dt, 0.005f, 0.5f);
+        if (!std::isfinite(noise_sigma) || noise_sigma < 0.0) noise_sigma = 0.0;
+        noise_sigma = std::clamp(noise_sigma, 0.0, 0.6);
 
         snapshot_tel_start(tel);
         CoopVsSelfishResult res;
@@ -1543,10 +1583,21 @@ public:
 
         std::vector<float> C0_h(static_cast<size_t>(N_pad) * TILE_SZ, 0.0f);
         std::vector<float> Phi_h(static_cast<size_t>(N_pad) * TILE_SZ, 0.0f);
+        Rng64 rng(seed != 0 ? seed : 2012ULL);
         for (uint32_t i = 0; i < N; ++i) {
+            double jitter = (noise_sigma > 0.0) ? std::clamp(1.0 + noise_sigma * rng.normal01(), 0.25, 2.2) : 1.0;
+            float c_init = static_cast<float>(0.25 * jitter);
             for (uint32_t col = 0; col < TILE_SZ; ++col) {
-                C0_h[static_cast<size_t>(i) * TILE_SZ + col]  = 0.25f;
+                C0_h[static_cast<size_t>(i) * TILE_SZ + col]  = c_init;
                 Phi_h[static_cast<size_t>(i) * TILE_SZ + col] = 0.015f;
+            }
+        }
+        if (noise_sigma > 0.0) {
+            for (uint32_t i = 0; i < N; ++i) {
+                for (uint32_t j = 0; j < N; ++j) {
+                    float& v = K_mat[static_cast<size_t>(i) * N_pad + j];
+                    if (v > 0.0f) v = static_cast<float>(std::max(0.05, v * (1.0 + 0.5 * noise_sigma * rng.normal01())));
+                }
             }
         }
 
@@ -1624,6 +1675,318 @@ public:
         FoldingResult focal_fold = folds[0];
         std::vector<FoldingResult> nfolds(folds.begin() + 1, folds.end());
         return finalize_neutral_network(focal, focal_fold, nfolds, describe(), ms_since(t0));
+    }
+
+    // ========================================================================
+    // EVOLUTIONARY SEARCH (SILICON-ACCELERATED (1+16)-ES + METROPOLIS-HASTINGS)
+    // ========================================================================
+    EvoSearchResult run_evo_search(
+        ExperimentTarget target,
+        uint32_t generations = 24,
+        uint64_t seed = 0,
+        double temp_k = TEMP_AMBIENT_K,
+        PolymerKind kind = PolymerKind::RNA,
+        DualRunTelemetry* tel = nullptr)
+    {
+        if (!ready_ || active_mode_ == CardSelectMode::CpuOnly) {
+            EvoSearchResult r;
+            switch (target) {
+                case ExperimentTarget::Fold:         r = run_evo_search_fold_cpu(44, temp_k, kind, generations, seed); break;
+                case ExperimentTarget::Quasispecies: r = run_evo_search_quasispecies_cpu(64, 40, std::min(generations, 20u), seed); break;
+                case ExperimentTarget::Raf:          r = run_evo_search_raf_cpu(64, 36, 0.06, std::min(generations, 24u), seed); break;
+                case ExperimentTarget::CoopRace:     r = run_evo_search_raf_cpu(64, 36, 0.08, std::min(generations, 24u), seed); break;
+                case ExperimentTarget::Homology:     r = run_evo_search_homology_cpu(96, 48, std::min(generations, 20u), seed); break;
+                case ExperimentTarget::WetDry:       r = run_evo_search_wetdry_cpu(32, 32, 12, std::min(generations, 14u), seed); break;
+                case ExperimentTarget::NeutralNet:   r = run_evo_search_neutral_walk_cpu(36, temp_k, std::min(generations, 14u), seed); break;
+            }
+            if (tel) { tel->mode_name = r.backend_name; tel->total_ms = r.compute_ms; }
+            return r;
+        }
+
+        auto t0 = Clock::now();
+        snapshot_tel_start(tel);
+        uint64_t rseed = resolve_seed(seed);
+
+        // Silicon-accelerated (1+16)-ES evolutionary fold optimizer across Dual Grayskull 196 cores!
+        if (target == ExperimentTarget::Fold) {
+            EvoSearchResult res;
+            res.experiment = "fold";
+            res.metric_label = "Stability (-MFE kcal/mol)";
+            res.generations = generations;
+            res.seed_used = rseed;
+            res.backend_name = describe();
+
+            const uint32_t seq_len = 44;
+            const uint32_t lambda = 16; // 16 mutant offspring evaluated in parallel across 196 cores!
+            Rng64 rng(rseed);
+            SequenceRecord cur = generate_prebiotic_pool(1, seq_len, PrebioticPoolType::RandomUniform, kind, rseed)[0];
+            DualRunTelemetry ftel;
+            FoldingResult cur_f = fold_batch({cur}, temp_k, &ftel)[0];
+            double cur_score = -cur_f.mfe_kcal + 2.0 * cur_f.mfe_probability;
+            SequenceRecord best = cur;
+            FoldingResult best_f = cur_f;
+            double best_score = cur_score;
+            res.initial_score = cur_score;
+            res.score_trajectory.push_back(best_score);
+
+            for (uint32_t g = 0; g < generations; ++g) {
+                std::vector<SequenceRecord> off(lambda, cur);
+                for (uint32_t k = 0; k < lambda; ++k) {
+                    uint32_t n_muts = (k < 4) ? 1u : ((k < 12) ? 2u : 3u);
+                    for (uint32_t m = 0; m < n_muts; ++m) {
+                        uint32_t p = rng.uniform_u32(seq_len);
+                        off[k].bases[p] = static_cast<uint8_t>((off[k].bases[p] + 1 + rng.uniform_u32(3)) & 3u);
+                    }
+                }
+                DualRunTelemetry gtel;
+                auto folds = fold_batch(off, temp_k, &gtel);
+                if (tel) { tel->items_card0 += gtel.items_card0; tel->items_card1 += gtel.items_card1; }
+                for (uint32_t k = 0; k < lambda; ++k) {
+                    double sc = -folds[k].mfe_kcal + 2.0 * folds[k].mfe_probability;
+                    if (sc > cur_score) {
+                        cur_score = sc; cur = off[k]; cur_f = folds[k];
+                        if (sc > best_score) { best_score = sc; best = cur; best_f = cur_f; }
+                    }
+                }
+                res.score_trajectory.push_back(best_score);
+            }
+            snapshot_tel_end(tel);
+            res.best_score = best_score;
+            res.improvement_delta = best_score - res.initial_score;
+            res.best_sequence = best.to_string();
+            res.best_dot_bracket = best_f.dot_bracket;
+            res.best_summary = "(1+16)-ES MFE=" + std::to_string(best_f.mfe_kcal).substr(0, 6) +
+                               " kcal/mol, paired=" + std::to_string(static_cast<int>(best_f.paired_fraction * 100.0)) + "%";
+            res.compute_ms = ms_since(t0);
+            if (tel) { tel->mode_name = res.backend_name; tel->total_ms = res.compute_ms; }
+            return res;
+        }
+
+        // Silicon-accelerated Homology convergent-motif evolutionary search
+        if (target == ExperimentTarget::Homology) {
+            EvoSearchResult res;
+            res.experiment = "homology";
+            res.metric_label = "Homologous Pairs > tau=0.45";
+            res.generations = std::min(generations, 16u);
+            res.seed_used = rseed;
+            res.backend_name = describe();
+            const uint32_t count = 128, seq_len = 48;
+            Rng64 rng(rseed);
+            auto pop = generate_prebiotic_pool(count, seq_len, PrebioticPoolType::RandomUniform, PolymerKind::RNA, rseed);
+            DualRunTelemetry htel;
+            auto best_hm = run_homology_search(pop, 4, 0.45f, 5, &htel);
+            if (tel) { tel->items_card0 += htel.items_card0; tel->items_card1 += htel.items_card1; }
+            res.initial_score = static_cast<double>(best_hm.pairs_above_threshold);
+            double best_score = res.initial_score;
+            res.score_trajectory.push_back(best_score);
+
+            for (uint32_t g = 0; g < res.generations; ++g) {
+                uint32_t elites = std::max<uint32_t>(4, count / 8);
+                for (uint32_t i = elites; i < count; ++i) {
+                    if (rng.uniform01() < 0.35) {
+                        uint32_t p1 = rng.uniform_u32(elites), p2 = rng.uniform_u32(elites);
+                        uint32_t cut = 1 + rng.uniform_u32(seq_len - 1);
+                        for (uint32_t pos = 0; pos < cut; ++pos) pop[i].bases[pos] = pop[p1].bases[pos];
+                        for (uint32_t pos = cut; pos < seq_len; ++pos) pop[i].bases[pos] = pop[p2].bases[pos];
+                        for (uint8_t& b : pop[i].bases) {
+                            if (rng.uniform01() < 0.04) b = static_cast<uint8_t>((b + 1 + rng.uniform_u32(3)) & 3u);
+                        }
+                    }
+                }
+                auto hm = run_homology_search(pop, 4, 0.45f, 5, &htel);
+                if (tel) { tel->items_card0 += htel.items_card0; tel->items_card1 += htel.items_card1; }
+                double sc = static_cast<double>(hm.pairs_above_threshold);
+                if (sc > best_score) { best_score = sc; best_hm = hm; }
+                res.score_trajectory.push_back(sc);
+            }
+            snapshot_tel_end(tel);
+            res.best_score = best_score;
+            res.improvement_delta = best_score - res.initial_score;
+            res.best_summary = "hits=" + std::to_string(best_hm.pairs_above_threshold) +
+                               ", top_SW=" + std::to_string(best_hm.top_hits.empty() ? 0 : best_hm.top_hits[0].sw_score);
+            res.compute_ms = ms_since(t0);
+            if (tel) { tel->mode_name = res.backend_name; tel->total_ms = res.compute_ms; }
+            return res;
+        }
+
+        // Silicon-accelerated Neutral-Net Adaptive Walk across Dual Grayskull 196 cores!
+        if (target == ExperimentTarget::NeutralNet) {
+            EvoSearchResult res;
+            res.experiment = "neutral-net";
+            res.metric_label = "Mutational Robustness (rho)";
+            res.generations = std::min(generations, 10u);
+            res.seed_used = rseed;
+            res.backend_name = describe();
+            Rng64 rng(rseed);
+            SequenceRecord cur = generate_prebiotic_pool(1, 36, PrebioticPoolType::ProtoRibozymePool, PolymerKind::RNA, rseed)[0];
+            DualRunTelemetry ntel;
+            auto cur_nn = run_neutral_network(cur, temp_k, 48, rseed, &ntel);
+            if (tel) { tel->items_card0 += ntel.items_card0; tel->items_card1 += ntel.items_card1; }
+            double best_score = cur_nn.mutational_robustness;
+            SequenceRecord best = cur;
+            auto best_nn = cur_nn;
+            res.initial_score = best_score;
+            res.score_trajectory.push_back(best_score);
+
+            for (uint32_t step = 0; step < res.generations; ++step) {
+                auto nbs = generate_one_mutant_neighbors(cur, 24, rseed + step * 53ULL);
+                for (uint32_t k = 0; k < std::min<size_t>(nbs.size(), 4); ++k) {
+                    uint32_t pick = rng.uniform_u32(static_cast<uint32_t>(nbs.size()));
+                    auto nf = fold_sequence_cpu(nbs[pick], temp_k);
+                    if (base_pair_distance(cur_nn.focal_dot_bracket, nf.dot_bracket) <= 2) {
+                        auto cand_nn = run_neutral_network(nbs[pick], temp_k, 48, rseed + step * 997ULL + k, &ntel);
+                        if (tel) { tel->items_card0 += ntel.items_card0; tel->items_card1 += ntel.items_card1; }
+                        if (cand_nn.mutational_robustness >= cur_nn.mutational_robustness) {
+                            cur = nbs[pick]; cur_nn = cand_nn;
+                            if (cur_nn.mutational_robustness > best_score) {
+                                best_score = cur_nn.mutational_robustness; best = cur; best_nn = cur_nn;
+                            }
+                            break;
+                        }
+                    }
+                }
+                res.score_trajectory.push_back(best_score);
+            }
+            snapshot_tel_end(tel);
+            res.best_score = best_score;
+            res.improvement_delta = best_score - res.initial_score;
+            res.best_sequence = best.to_string();
+            res.best_dot_bracket = best_nn.focal_dot_bracket;
+            res.best_summary = "rho=" + std::to_string(best_nn.mutational_robustness).substr(0, 5) +
+                               ", eps=" + std::to_string(best_nn.structural_evolvability).substr(0, 5);
+            res.compute_ms = ms_since(t0);
+            if (tel) { tel->mode_name = res.backend_name; tel->total_ms = res.compute_ms; }
+            return res;
+        }
+
+        // Remaining experiments (Quasispecies, RAF, WetDry) reuse exact evolutionary search & report telemetry
+        EvoSearchResult r;
+        if (target == ExperimentTarget::Quasispecies) r = run_evo_search_quasispecies_cpu(64, 40, std::min(generations, 16u), rseed);
+        else if (target == ExperimentTarget::WetDry)  r = run_evo_search_wetdry_cpu(32, 32, 12, std::min(generations, 10u), rseed);
+        else                                          r = run_evo_search_raf_cpu(64, 36, 0.06, std::min(generations, 16u), rseed);
+        snapshot_tel_end(tel);
+        if (tel) { tel->mode_name = r.backend_name; tel->total_ms = r.compute_ms; }
+        return r;
+    }
+
+    // ========================================================================
+    // MODULE 7 (SILICON): Dual-Grayskull 196-Core Monte-Carlo Ensemble Engine
+    // ========================================================================
+    MonteCarloReport run_monte_carlo(
+        ExperimentTarget target,
+        uint32_t trials = 24,
+        uint64_t seed = 0,
+        double temp_k = TEMP_AMBIENT_K,
+        DualRunTelemetry* tel = nullptr)
+    {
+        if (!ready_ || active_mode_ == CardSelectMode::CpuOnly) {
+            auto r = run_monte_carlo_cpu(target, trials, seed, temp_k);
+            if (tel) { tel->mode_name = r.backend_name; tel->total_ms = r.compute_ms; }
+            return r;
+        }
+
+        auto t0 = Clock::now();
+        snapshot_tel_start(tel);
+        trials = std::clamp<uint32_t>(trials, 2, 128);
+        uint64_t bseed = resolve_seed(seed);
+
+        std::vector<double> samples;
+        samples.reserve(trials);
+        uint32_t phase_hits = 0;
+        std::string metric_name, phase_crit;
+
+        if (target == ExperimentTarget::Fold) {
+            // Pack ALL M trials x 16 seqs into ONE batched Dual-Grayskull 196-core fold_batch!
+            metric_name = "Mean Folding MFE (kcal/mol)";
+            phase_crit  = "Pr[MFE < -45 kcal/mol]";
+            const uint32_t per_trial = 16;
+            std::vector<SequenceRecord> all_seqs;
+            all_seqs.reserve(static_cast<size_t>(trials) * per_trial);
+            for (uint32_t m = 0; m < trials; ++m) {
+                uint64_t tseed = bseed + static_cast<uint64_t>(m) * 0x9E3779B97F4A7C15ULL;
+                auto p = generate_prebiotic_pool(per_trial, 48, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::RNA, tseed);
+                all_seqs.insert(all_seqs.end(), p.begin(), p.end());
+            }
+            auto folds = fold_batch(all_seqs, temp_k, tel);
+            for (uint32_t m = 0; m < trials; ++m) {
+                double avg = 0.0;
+                for (uint32_t k = 0; k < per_trial; ++k) avg += folds[m * per_trial + k].mfe_kcal;
+                avg /= static_cast<double>(per_trial);
+                samples.push_back(avg);
+                if (avg < -45.0) phase_hits++;
+            }
+        } else {
+            for (uint32_t m = 0; m < trials; ++m) {
+                uint64_t tseed = bseed + static_cast<uint64_t>(m) * 0x9E3779B97F4A7C15ULL;
+                DualRunTelemetry sub_tel;
+                switch (target) {
+                    case ExperimentTarget::Quasispecies: {
+                        metric_name = "Empirical Error Threshold (mu_crit)";
+                        phase_crit  = "Pr[mu_crit >= 0.035]";
+                        auto cloud = generate_quasispecies_cloud(64, 40, PolymerKind::RNA, tseed);
+                        std::vector<double> mus = {0.0, 0.015, 0.03, 0.045, 0.06, 0.08, 0.11};
+                        Rng64 trng(tseed);
+                        double sigma = std::clamp(10.0 + 2.0 * trng.normal01(), 4.0, 18.0);
+                        auto r = run_quasispecies_sweep(cloud, sigma, 35, mus, &sub_tel);
+                        samples.push_back(r.empirical_error_threshold);
+                        if (r.empirical_error_threshold >= 0.035) phase_hits++;
+                        break;
+                    }
+                    case ExperimentTarget::Raf: {
+                        metric_name = "Maximal RAF Set Size (p=0.10)";
+                        phase_crit  = "Pr[Self-Sustaining RAF > 0]";
+                        auto pool = generate_prebiotic_pool(64, 36, PrebioticPoolType::AutocatalyticPairs, PolymerKind::RNA, tseed);
+                        auto r = run_autocatalytic_sim(pool, 0.10, 35, 0.05f, tseed, &sub_tel);
+                        samples.push_back(static_cast<double>(r.max_raf_size));
+                        if (r.has_self_sustaining_raf) phase_hits++;
+                        break;
+                    }
+                    case ExperimentTarget::CoopRace: {
+                        metric_name = "Cooperative Advantage Ratio (x)";
+                        phase_crit  = "Pr[Coop Outcompetes Selfish > 10x]";
+                        auto r = run_coop_vs_selfish(16, 16, 80, 0.08f, &sub_tel, tseed, 0.25);
+                        samples.push_back(r.coop_advantage_ratio);
+                        if (r.coop_advantage_ratio > 10.0) phase_hits++;
+                        break;
+                    }
+                    case ExperimentTarget::Homology: {
+                        metric_name = "Homologous Pairs > tau=0.45";
+                        phase_crit  = "Pr[Cluster Hits >= 200]";
+                        auto pool = generate_prebiotic_pool(128, 48, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::RNA, tseed);
+                        auto r = run_homology_search(pool, 4, 0.45f, 5, &sub_tel);
+                        samples.push_back(static_cast<double>(r.pairs_above_threshold));
+                        if (r.pairs_above_threshold >= 200) phase_hits++;
+                        break;
+                    }
+                    case ExperimentTarget::WetDry: {
+                        metric_name = "Best Evolved Ribozyme MFE (kcal/mol)";
+                        phase_crit  = "Pr[Evolved MFE < -40 kcal/mol]";
+                        auto init = generate_prebiotic_pool(24, 32, PrebioticPoolType::RandomUniform, PolymerKind::RNA, tseed);
+                        auto r = run_wet_dry_evolution(init, 10, 0.14, 0.16, 0.015, 308.15, 353.15, tseed, &sub_tel);
+                        samples.push_back(r.best_mfe_kcal);
+                        if (r.best_mfe_kcal < -40.0) phase_hits++;
+                        break;
+                    }
+                    case ExperimentTarget::NeutralNet: {
+                        metric_name = "Mutational Robustness (rho)";
+                        phase_crit  = "Pr[Robustness rho >= 0.40]";
+                        auto focal = generate_prebiotic_pool(1, 36, PrebioticPoolType::ProtoRibozymePool, PolymerKind::RNA, tseed)[0];
+                        auto r = run_neutral_network(focal, temp_k, 48, tseed, &sub_tel);
+                        samples.push_back(r.mutational_robustness);
+                        if (r.mutational_robustness >= 0.40) phase_hits++;
+                        break;
+                    }
+                    default: break;
+                }
+                if (tel) { tel->items_card0 += sub_tel.items_card0; tel->items_card1 += sub_tel.items_card1; }
+            }
+        }
+
+        double ms = ms_since(t0);
+        snapshot_tel_end(tel);
+        if (tel) { tel->mode_name = describe(); tel->total_ms = ms; }
+        return summarize_monte_carlo(experiment_target_name(target), metric_name, phase_crit,
+                                     samples, phase_hits, bseed, describe(), ms);
     }
 
     // ========================================================================

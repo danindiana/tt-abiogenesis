@@ -1,0 +1,15 @@
+{
+  "experiment": "raf",
+  "backend": "cpu_fp32",
+  "generations": 16,
+  "seed_used": 2026,
+  "metric_label": "Maximal RAF Set Size",
+  "initial_score": 29.000000,
+  "best_score": 56.000000,
+  "improvement_delta": 27.000000,
+  "best_summary": "p=0.06 | RAF=56, CAF=5, irrRAF=1",
+  "best_sequence": "",
+  "best_dot_bracket": "",
+  "compute_ms": 5.131096,
+  "score_trajectory": [29.000000, 29.000000, 53.000000, 54.000000, 54.000000, 54.000000, 54.000000, 54.000000, 54.000000, 54.000000, 56.000000, 56.000000, 56.000000, 56.000000, 56.000000, 56.000000, 56.000000]
+}

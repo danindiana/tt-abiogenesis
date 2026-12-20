@@ -37,8 +37,10 @@ void print_usage() {
         "  autocat       [--species N] [--len L] [--density P] [--steps S] [--mode dual|card0|card1|cpu] [--json F]\n"
         "  homology      [--fasta F | --count N --len L] [--k 3|4] [--tau T] [--top K] [--mode dual|card0|card1|cpu] [--json F]\n"
         "  wetdry        [--pop N] [--len L] [--cycles C] [--hydrolysis H] [--ligation L] [--mutation M] [--mode dual|card0|card1|cpu] [--json F]\n"
-        "  neutral-net   [--seq S | --len L] [--neighbors N] [--temp K] [--mode dual|card0|card1|cpu] [--json F]\n"
-        "  coop-race     [--coop N] [--selfish M] [--steps S] [--mode dual|card0|card1|cpu] [--json F]\n"
+        "  neutral-net   [--seq S | --len L] [--neighbors N] [--temp K] [--seed S] [--evolve-search] [--mode dual|card0|card1|cpu] [--json F]\n"
+        "  coop-race     [--coop N] [--selfish M] [--steps S] [--seed S] [--noise R] [--mode dual|card0|card1|cpu] [--json F]\n"
+        "  evo-search    [--target fold|quasispecies|raf|homology|wetdry|neutral-net] [--gens G] [--seed S] [--temp K] [--mode dual|card0|card1|cpu] [--json F]\n"
+        "  monte-carlo   [--target fold|quasispecies|raf|coop|homology|wetdry|neutral-net] [--trials M] [--seed S] [--temp K] [--mode dual|card0|card1|cpu] [--json F]\n"
         "  bench-kernels [--rows R] [--cols C] [--json F]\n"
         "  bench-suite   [--out-dir data]            Run full Dual-Grayskull research & scaling suite\n"
         "  audit         [--mode dual|card0|cpu]     Verify CPU-vs-Silicon parity & biophysical invariants\n";
@@ -69,6 +71,31 @@ double get_f64(int argc, char** argv, const std::string& key, double def) {
         throw std::invalid_argument("Option " + key + " must be a finite number (got: " + s + ")");
     }
     return v;
+}
+
+bool has_flag(int argc, char** argv, const std::string& key) {
+    for (int i = 2; i < argc; ++i) {
+        if (std::string(argv[i]) == key) return true;
+    }
+    return false;
+}
+
+uint64_t get_u64(int argc, char** argv, const std::string& key, uint64_t def) {
+    auto s = get_arg(argc, argv, key, "");
+    if (s.empty()) return def;
+    long long v = std::stoll(s);
+    if (v < 0) throw std::invalid_argument("Option " + key + " must be non-negative (got: " + s + ")");
+    return static_cast<uint64_t>(v);
+}
+
+ExperimentTarget parse_target(const std::string& t) {
+    if (t == "quasispecies" || t == "qs") return ExperimentTarget::Quasispecies;
+    if (t == "raf" || t == "autocat")     return ExperimentTarget::Raf;
+    if (t == "coop" || t == "coop-race")  return ExperimentTarget::CoopRace;
+    if (t == "homology" || t == "hom")    return ExperimentTarget::Homology;
+    if (t == "wetdry" || t == "wd")       return ExperimentTarget::WetDry;
+    if (t == "neutral-net" || t == "nn")  return ExperimentTarget::NeutralNet;
+    return ExperimentTarget::Fold;
 }
 
 CardSelectMode parse_mode(const std::string& m) {
@@ -265,6 +292,58 @@ void write_neutral_net_json(const std::string& path, const NeutralNetworkResult&
       << "  \"mean_delta_mfe_kcal\": " << r.mean_delta_mfe_kcal << ",\n"
       << "  \"compute_ms\": " << r.compute_ms << "\n"
       << "}\n";
+}
+
+void write_evo_search_json(const std::string& path, const EvoSearchResult& r) {
+    std::ofstream f(path);
+    f << std::fixed << std::setprecision(6);
+    f << "{\n"
+      << "  \"experiment\": \"" << json_escape(r.experiment) << "\",\n"
+      << "  \"backend\": \"" << json_escape(r.backend_name) << "\",\n"
+      << "  \"generations\": " << r.generations << ",\n"
+      << "  \"seed_used\": " << r.seed_used << ",\n"
+      << "  \"metric_label\": \"" << json_escape(r.metric_label) << "\",\n"
+      << "  \"initial_score\": " << r.initial_score << ",\n"
+      << "  \"best_score\": " << r.best_score << ",\n"
+      << "  \"improvement_delta\": " << r.improvement_delta << ",\n"
+      << "  \"best_summary\": \"" << json_escape(r.best_summary) << "\",\n"
+      << "  \"best_sequence\": \"" << json_escape(r.best_sequence) << "\",\n"
+      << "  \"best_dot_bracket\": \"" << json_escape(r.best_dot_bracket) << "\",\n"
+      << "  \"compute_ms\": " << r.compute_ms << ",\n"
+      << "  \"score_trajectory\": [";
+    for (size_t i = 0; i < r.score_trajectory.size(); ++i)
+        f << r.score_trajectory[i] << (i + 1 < r.score_trajectory.size() ? ", " : "");
+    f << "]\n}\n";
+}
+
+void write_monte_carlo_json(const std::string& path, const MonteCarloReport& r) {
+    std::ofstream f(path);
+    f << std::fixed << std::setprecision(6);
+    f << "{\n"
+      << "  \"experiment\": \"" << json_escape(r.experiment) << "\",\n"
+      << "  \"backend\": \"" << json_escape(r.backend_name) << "\",\n"
+      << "  \"metric_name\": \"" << json_escape(r.metric_name) << "\",\n"
+      << "  \"phase_criterion\": \"" << json_escape(r.phase_criterion) << "\",\n"
+      << "  \"trials\": " << r.trials << ",\n"
+      << "  \"base_seed\": " << r.base_seed << ",\n"
+      << "  \"mean\": " << r.mean << ",\n"
+      << "  \"std_dev\": " << r.std_dev << ",\n"
+      << "  \"ci95_low\": " << r.ci95_low << ",\n"
+      << "  \"ci95_high\": " << r.ci95_high << ",\n"
+      << "  \"min\": " << r.min_val << ",\n"
+      << "  \"p05\": " << r.p05 << ",\n"
+      << "  \"median\": " << r.median << ",\n"
+      << "  \"p95\": " << r.p95 << ",\n"
+      << "  \"max\": " << r.max_val << ",\n"
+      << "  \"phase_transition_prob\": " << r.phase_transition_prob << ",\n"
+      << "  \"compute_ms\": " << r.compute_ms << ",\n"
+      << "  \"hist_counts\": [";
+    for (size_t i = 0; i < r.hist_counts.size(); ++i)
+        f << r.hist_counts[i] << (i + 1 < r.hist_counts.size() ? ", " : "");
+    f << "],\n  \"samples\": [";
+    for (size_t i = 0; i < r.samples.size(); ++i)
+        f << r.samples[i] << (i + 1 < r.samples.size() ? ", " : "");
+    f << "]\n}\n";
 }
 
 void write_kernels_json(const std::string& path, const std::vector<KernelBenchResult>& kb) {
@@ -687,20 +766,36 @@ int main(int argc, char** argv) {
             std::string fasta = get_arg(argc, argv, "--fasta", "");
             double temp_k     = get_f64(argc, argv, "--temp", TEMP_AMBIENT_K);
             auto mode         = parse_mode(get_arg(argc, argv, "--mode", "dual"));
-            std::vector<SequenceRecord> seqs = fasta.empty()
-                ? generate_prebiotic_pool(get_u32(argc, argv, "--count", 32), get_u32(argc, argv, "--len", 64))
-                : load_fasta_file(fasta);
+            uint64_t seed     = has_flag(argc, argv, "--randomize") ? 0ULL : get_u64(argc, argv, "--seed", 20261219ULL);
+            auto kind         = parse_kind(get_arg(argc, argv, "--kind", "rna"));
 
             TTAbioBackend be;
             init_backend_for_mode(be, mode, kdir);
+            if (has_flag(argc, argv, "--evolve-search")) {
+                DualRunTelemetry tel;
+                auto er = be.run_evo_search(ExperimentTarget::Fold, get_u32(argc, argv, "--gens", 30), seed, temp_k, kind, &tel);
+                std::cout << "BP-Fold EvoSearch [" << er.backend_name << "] | seed=" << er.seed_used
+                          << " | init=" << std::fixed << std::setprecision(2) << er.initial_score
+                          << " -> best=" << er.best_score << " (+" << er.improvement_delta << ")"
+                          << " | " << er.best_summary << " | " << er.compute_ms << " ms\n"
+                          << "  Best SEQ: " << er.best_sequence << "\n  Best STR: " << er.best_dot_bracket << "\n";
+                return 0;
+            }
+            uint64_t eff_seed = resolve_seed(seed);
+            std::vector<SequenceRecord> seqs = fasta.empty()
+                ? generate_prebiotic_pool(get_u32(argc, argv, "--count", 32), get_u32(argc, argv, "--len", 64),
+                                          PrebioticPoolType::MixedPrebioticSoup, kind, eff_seed)
+                : load_fasta_file(fasta);
+
             DualRunTelemetry tel;
             auto res = be.fold_batch(seqs, temp_k, &tel);
-            std::cout << "BP-Fold [" << tel.mode_name << "] | N=" << res.size()
+            std::cout << "BP-Fold [" << tel.mode_name << "] | seed=" << eff_seed << " | N=" << res.size()
                       << " | T=" << temp_k << " K | time=" << std::fixed << std::setprecision(2)
                       << tel.total_ms << " ms | split=" << tel.items_card0 << "/" << tel.items_card1 << "\n";
             for (size_t i = 0; i < std::min<size_t>(res.size(), 5); ++i) {
                 std::cout << "  " << res[i].seq_id << " | MFE=" << res[i].mfe_kcal
-                          << " | paired=" << (res[i].paired_fraction * 100.0) << "% | loops=" << res[i].stem_loop_count
+                          << " | p_MFE=" << std::setprecision(3) << res[i].mfe_probability
+                          << " | paired=" << std::setprecision(1) << (res[i].paired_fraction * 100.0) << "% | loops=" << res[i].stem_loop_count
                           << " | " << res[i].dot_bracket << "\n";
             }
             return 0;
@@ -711,11 +806,19 @@ int main(int argc, char** argv) {
             double sigma  = get_f64(argc, argv, "--sigma", 10.0);
             uint32_t gens = get_u32(argc, argv, "--gens", 75);
             auto mode     = parse_mode(get_arg(argc, argv, "--mode", "dual"));
+            uint64_t seed = has_flag(argc, argv, "--randomize") ? 0ULL : get_u64(argc, argv, "--seed", 1971ULL);
             std::string j = get_arg(argc, argv, "--json", "");
 
-            auto cloud = generate_quasispecies_cloud(N, L);
             TTAbioBackend be;
             init_backend_for_mode(be, mode, kdir);
+            if (has_flag(argc, argv, "--evolve-search")) {
+                auto er = be.run_evo_search(ExperimentTarget::Quasispecies, 16, seed);
+                if (!j.empty()) write_evo_search_json(j, er);
+                std::cout << "Eigen-QS EvoSearch [" << er.backend_name << "] | seed=" << er.seed_used
+                          << " | " << er.best_summary << " | " << std::fixed << std::setprecision(1) << er.compute_ms << " ms\n";
+                return 0;
+            }
+            auto cloud = generate_quasispecies_cloud(N, L, PolymerKind::RNA, resolve_seed(seed));
             DualRunTelemetry tel;
             auto r = be.run_quasispecies_sweep(cloud, sigma, gens, {}, &tel);
             if (!j.empty()) write_quasispecies_json(j, r);
@@ -731,17 +834,27 @@ int main(int argc, char** argv) {
             double p      = get_f64(argc, argv, "--density", 0.12);
             uint32_t stp  = get_u32(argc, argv, "--steps", 100);
             auto mode     = parse_mode(get_arg(argc, argv, "--mode", "dual"));
+            uint64_t seed = has_flag(argc, argv, "--randomize") ? 0ULL : get_u64(argc, argv, "--seed", 1986ULL);
             std::string j = get_arg(argc, argv, "--json", "");
 
-            auto pool = generate_prebiotic_pool(N, L, PrebioticPoolType::AutocatalyticPairs);
             TTAbioBackend be;
             init_backend_for_mode(be, mode, kdir);
+            if (has_flag(argc, argv, "--evolve-search")) {
+                auto er = be.run_evo_search(ExperimentTarget::Raf, 18, seed);
+                if (!j.empty()) write_evo_search_json(j, er);
+                std::cout << "Kauffman-RAF EvoSearch [" << er.backend_name << "] | seed=" << er.seed_used
+                          << " | init=" << er.initial_score << " -> best=" << er.best_score
+                          << " | " << er.best_summary << " | " << std::fixed << std::setprecision(1) << er.compute_ms << " ms\n";
+                return 0;
+            }
+            uint64_t eff_seed = resolve_seed(seed);
+            auto pool = generate_prebiotic_pool(N, L, PrebioticPoolType::AutocatalyticPairs, PolymerKind::RNA, eff_seed);
             DualRunTelemetry tel;
-            auto r = be.run_autocatalytic_sim(pool, p, stp, 0.05f, 1986, &tel);
+            auto r = be.run_autocatalytic_sim(pool, p, stp, 0.05f, eff_seed, &tel);
             if (!j.empty()) write_autocat_json(j, r);
             std::cout << "Kauffman-RAF [" << r.backend_name << "] | N=" << N << " p=" << p
-                      << " | max_RAF=" << r.max_raf_size << " | amp=" << std::fixed << std::setprecision(2)
-                      << r.autocatalytic_amplification << "x | time=" << r.compute_ms << " ms\n";
+                      << " | max_RAF=" << r.max_raf_size << " | CAF=" << r.max_caf_size << " | irrRAF=" << r.irr_raf_size
+                      << " | amp=" << std::fixed << std::setprecision(2) << r.autocatalytic_amplification << "x | time=" << r.compute_ms << " ms\n";
             return 0;
         }
         if (cmd == "homology") {
@@ -750,12 +863,22 @@ int main(int argc, char** argv) {
             float tau         = static_cast<float>(get_f64(argc, argv, "--tau", 0.55));
             uint32_t top_k    = get_u32(argc, argv, "--top", 10);
             auto mode         = parse_mode(get_arg(argc, argv, "--mode", "dual"));
-            auto seqs = fasta.empty()
-                ? generate_prebiotic_pool(get_u32(argc, argv, "--count", 512), get_u32(argc, argv, "--len", 64))
-                : load_fasta_file(fasta);
+            uint64_t seed     = has_flag(argc, argv, "--randomize") ? 0ULL : get_u64(argc, argv, "--seed", 20261219ULL);
 
             TTAbioBackend be;
             init_backend_for_mode(be, mode, kdir);
+            if (has_flag(argc, argv, "--evolve-search")) {
+                auto er = be.run_evo_search(ExperimentTarget::Homology, 15, seed);
+                std::cout << "Kmer-Homology EvoSearch [" << er.backend_name << "] | seed=" << er.seed_used
+                          << " | init=" << er.initial_score << " -> best=" << er.best_score
+                          << " | " << er.best_summary << " | " << std::fixed << std::setprecision(1) << er.compute_ms << " ms\n";
+                return 0;
+            }
+            auto seqs = fasta.empty()
+                ? generate_prebiotic_pool(get_u32(argc, argv, "--count", 512), get_u32(argc, argv, "--len", 64),
+                                          PrebioticPoolType::MixedPrebioticSoup, PolymerKind::RNA, resolve_seed(seed))
+                : load_fasta_file(fasta);
+
             DualRunTelemetry tel;
             auto r = be.run_homology_search(seqs, k, tau, top_k, &tel);
             std::cout << "Kmer-Homology [" << r.backend_name << "] | N=" << r.num_sequences
@@ -772,22 +895,31 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (cmd == "wetdry") {
-            uint32_t pop = get_u32(argc, argv, "--pop", 64);
-            uint32_t len = get_u32(argc, argv, "--len", 36);
-            uint32_t cyc = get_u32(argc, argv, "--cycles", 32);
-            double hyd   = get_f64(argc, argv, "--hydrolysis", 0.14);
-            double lig   = get_f64(argc, argv, "--ligation", 0.16);
-            double mu    = get_f64(argc, argv, "--mutation", 0.012);
-            auto mode    = parse_mode(get_arg(argc, argv, "--mode", "dual"));
+            uint32_t pop  = get_u32(argc, argv, "--pop", 64);
+            uint32_t len  = get_u32(argc, argv, "--len", 36);
+            uint32_t cyc  = get_u32(argc, argv, "--cycles", 32);
+            double hyd    = get_f64(argc, argv, "--hydrolysis", 0.14);
+            double lig    = get_f64(argc, argv, "--ligation", 0.16);
+            double mu     = get_f64(argc, argv, "--mutation", 0.012);
+            auto mode     = parse_mode(get_arg(argc, argv, "--mode", "dual"));
+            uint64_t seed = has_flag(argc, argv, "--randomize") ? 0ULL : get_u64(argc, argv, "--seed", 2026ULL);
             std::string j = get_arg(argc, argv, "--json", "");
 
-            auto init = generate_prebiotic_pool(pop, len, PrebioticPoolType::RandomUniform);
             TTAbioBackend be;
             init_backend_for_mode(be, mode, kdir);
+            if (has_flag(argc, argv, "--evolve-search")) {
+                auto er = be.run_evo_search(ExperimentTarget::WetDry, 12, seed);
+                if (!j.empty()) write_evo_search_json(j, er);
+                std::cout << "WetDry EvoSearch [" << er.backend_name << "] | seed=" << er.seed_used
+                          << " | " << er.best_summary << " | " << std::fixed << std::setprecision(1) << er.compute_ms << " ms\n";
+                return 0;
+            }
+            uint64_t eff_seed = resolve_seed(seed);
+            auto init = generate_prebiotic_pool(pop, len, PrebioticPoolType::RandomUniform, PolymerKind::RNA, eff_seed);
             DualRunTelemetry tel;
-            auto r = be.run_wet_dry_evolution(init, cyc, hyd, lig, mu, 308.15, 353.15, 2026, &tel);
+            auto r = be.run_wet_dry_evolution(init, cyc, hyd, lig, mu, 308.15, 353.15, eff_seed, &tel);
             if (!j.empty()) write_wetdry_json(j, r);
-            std::cout << "WetDry-Sim [" << r.backend_name << "] | pop=" << pop << " | cycles=" << cyc
+            std::cout << "WetDry-Sim [" << r.backend_name << "] | seed=" << eff_seed << " | pop=" << pop << " | cycles=" << cyc
                       << " | best_MFE=" << std::fixed << std::setprecision(2) << r.best_mfe_kcal
                       << " kcal/mol | time=" << r.compute_ms << " ms\n";
             if (!r.best_sequence.empty()) {
@@ -802,15 +934,26 @@ int main(int argc, char** argv) {
             uint32_t nb   = get_u32(argc, argv, "--neighbors", 120);
             double temp_k = get_f64(argc, argv, "--temp", TEMP_AMBIENT_K);
             auto mode     = parse_mode(get_arg(argc, argv, "--mode", "dual"));
+            uint64_t seed = has_flag(argc, argv, "--randomize") ? 0ULL : get_u64(argc, argv, "--seed", 1994ULL);
             std::string j = get_arg(argc, argv, "--json", "");
 
-            SequenceRecord focal = s.empty()
-                ? generate_prebiotic_pool(1, len, PrebioticPoolType::ProtoRibozymePool, PolymerKind::RNA, 1994)[0]
-                : make_sequence_from_str("custom_focal", s, PolymerKind::RNA);
             TTAbioBackend be;
             init_backend_for_mode(be, mode, kdir);
+            if (has_flag(argc, argv, "--evolve-search")) {
+                auto er = be.run_evo_search(ExperimentTarget::NeutralNet, 10, seed, temp_k);
+                if (!j.empty()) write_evo_search_json(j, er);
+                std::cout << "Neutral-Net Adaptive Walk [" << er.backend_name << "] | seed=" << er.seed_used
+                          << " | init_rho=" << std::fixed << std::setprecision(3) << er.initial_score
+                          << " -> best_rho=" << er.best_score << " | " << er.best_summary
+                          << " | " << std::setprecision(1) << er.compute_ms << " ms\n";
+                return 0;
+            }
+            uint64_t eff_seed = resolve_seed(seed);
+            SequenceRecord focal = s.empty()
+                ? generate_prebiotic_pool(1, len, PrebioticPoolType::ProtoRibozymePool, PolymerKind::RNA, eff_seed)[0]
+                : make_sequence_from_str("custom_focal", s, PolymerKind::RNA);
             DualRunTelemetry tel;
-            auto r = be.run_neutral_network(focal, temp_k, nb, 1994, &tel);
+            auto r = be.run_neutral_network(focal, temp_k, nb, eff_seed, &tel);
             if (!j.empty()) write_neutral_net_json(j, r);
             std::cout << "Neutral-Net [" << r.backend_name << "] | N=" << r.neighbors_evaluated
                       << " | MFE=" << std::fixed << std::setprecision(2) << r.focal_mfe_kcal
@@ -822,20 +965,64 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (cmd == "coop-race") {
-            uint32_t nc  = get_u32(argc, argv, "--coop", 16);
-            uint32_t ns  = get_u32(argc, argv, "--selfish", 16);
-            uint32_t stp = get_u32(argc, argv, "--steps", 120);
-            auto mode    = parse_mode(get_arg(argc, argv, "--mode", "dual"));
+            uint32_t nc   = get_u32(argc, argv, "--coop", 16);
+            uint32_t ns   = get_u32(argc, argv, "--selfish", 16);
+            uint32_t stp  = get_u32(argc, argv, "--steps", 120);
+            double noise  = get_f64(argc, argv, "--noise", 0.0);
+            uint64_t seed = has_flag(argc, argv, "--randomize") ? 0ULL : get_u64(argc, argv, "--seed", 2012ULL);
+            auto mode     = parse_mode(get_arg(argc, argv, "--mode", "dual"));
             std::string j = get_arg(argc, argv, "--json", "");
 
             TTAbioBackend be;
             init_backend_for_mode(be, mode, kdir);
             DualRunTelemetry tel;
-            auto r = be.run_coop_vs_selfish(nc, ns, stp, 0.08f, &tel);
+            auto r = be.run_coop_vs_selfish(nc, ns, stp, 0.08f, &tel, resolve_seed(seed), noise);
             if (!j.empty()) write_coop_race_json(j, r);
             std::cout << "Coop-Race [" << r.backend_name << "] | coop=" << std::fixed << std::setprecision(2)
                       << r.final_coop_biomass << " vs selfish=" << r.final_selfish_biomass
                       << " | advantage=" << r.coop_advantage_ratio << "x | time=" << r.compute_ms << " ms\n";
+            return 0;
+        }
+        if (cmd == "evo-search") {
+            auto target   = parse_target(get_arg(argc, argv, "--target", "fold"));
+            uint32_t gens = get_u32(argc, argv, "--gens", 24);
+            double temp_k = get_f64(argc, argv, "--temp", TEMP_AMBIENT_K);
+            uint64_t seed = has_flag(argc, argv, "--randomize") ? 0ULL : get_u64(argc, argv, "--seed", 0ULL);
+            auto mode     = parse_mode(get_arg(argc, argv, "--mode", "dual"));
+            std::string j = get_arg(argc, argv, "--json", "");
+
+            TTAbioBackend be;
+            init_backend_for_mode(be, mode, kdir);
+            DualRunTelemetry tel;
+            auto r = be.run_evo_search(target, gens, seed, temp_k, PolymerKind::RNA, &tel);
+            if (!j.empty()) write_evo_search_json(j, r);
+            std::cout << "EvoSearch(" << r.experiment << ") [" << r.backend_name << "] | seed=" << r.seed_used
+                      << " | " << r.metric_label << ": " << std::fixed << std::setprecision(3)
+                      << r.initial_score << " -> " << r.best_score << " (delta=" << r.improvement_delta << ")"
+                      << " | " << r.best_summary << " | " << std::setprecision(1) << r.compute_ms << " ms\n";
+            return 0;
+        }
+        if (cmd == "monte-carlo") {
+            auto target     = parse_target(get_arg(argc, argv, "--target", "fold"));
+            uint32_t trials = get_u32(argc, argv, "--trials", 24);
+            double temp_k   = get_f64(argc, argv, "--temp", TEMP_AMBIENT_K);
+            uint64_t seed   = has_flag(argc, argv, "--randomize") ? 0ULL : get_u64(argc, argv, "--seed", 0ULL);
+            auto mode       = parse_mode(get_arg(argc, argv, "--mode", "dual"));
+            std::string j   = get_arg(argc, argv, "--json", "");
+
+            TTAbioBackend be;
+            init_backend_for_mode(be, mode, kdir);
+            DualRunTelemetry tel;
+            auto r = be.run_monte_carlo(target, trials, seed, temp_k, &tel);
+            if (!j.empty()) write_monte_carlo_json(j, r);
+            std::cout << "Monte-Carlo(" << r.experiment << ") [" << r.backend_name << "] | trials=" << r.trials
+                      << " | seed=" << r.base_seed << "\n"
+                      << "  " << r.metric_name << ": mean=" << std::fixed << std::setprecision(3) << r.mean
+                      << " +/- " << (r.ci95_high - r.mean) << " (95% CI [" << r.ci95_low << ", " << r.ci95_high << "])\n"
+                      << "  Quantiles: min=" << r.min_val << " | P5=" << r.p05 << " | median=" << r.median
+                      << " | P95=" << r.p95 << " | max=" << r.max_val << "\n"
+                      << "  " << r.phase_criterion << " = " << std::setprecision(1) << (r.phase_transition_prob * 100.0)
+                      << "% | time=" << r.compute_ms << " ms (split=" << tel.items_card0 << "/" << tel.items_card1 << ")\n";
             return 0;
         }
         if (cmd == "bench-kernels") {

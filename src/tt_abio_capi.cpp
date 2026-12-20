@@ -117,17 +117,18 @@ int32_t abio_read_telemetry(int32_t dev_id, AbioCardTelemetryC* out) {
 }
 
 int32_t abio_run_fold_json(AbioEngineHandle* h, const char* seq_or_empty, uint32_t count,
-                           uint32_t len, double temp_k, int32_t is_dna, char* out, uint32_t cap) {
+                           uint32_t len, double temp_k, int32_t is_dna, uint64_t seed, char* out, uint32_t cap) {
     if (!h) return -1;
     try {
         PolymerKind kind = is_dna ? PolymerKind::DNA : PolymerKind::RNA;
+        uint64_t eff_seed = resolve_seed(seed);
         std::vector<SequenceRecord> seqs;
         if (seq_or_empty && seq_or_empty[0]) {
             seqs.push_back(make_sequence_from_str("custom_seq", seq_or_empty, kind));
         } else {
             count = std::clamp<uint32_t>(count, 1, 256);
             len   = std::clamp<uint32_t>(len, 16, 128);
-            seqs = generate_prebiotic_pool(count, len, PrebioticPoolType::MixedPrebioticSoup, kind, 20261219);
+            seqs = generate_prebiotic_pool(count, len, PrebioticPoolType::MixedPrebioticSoup, kind, eff_seed);
         }
         DualRunTelemetry tel;
         auto folds = h->backend.fold_batch(seqs, temp_k, &tel);
@@ -156,13 +157,13 @@ int32_t abio_run_fold_json(AbioEngineHandle* h, const char* seq_or_empty, uint32
 }
 
 int32_t abio_run_quasispecies_json(AbioEngineHandle* h, uint32_t genotypes, uint32_t len,
-                                   double sigma, uint32_t gens, char* out, uint32_t cap) {
+                                   double sigma, uint32_t gens, uint64_t seed, char* out, uint32_t cap) {
     if (!h) return -1;
     try {
         genotypes = std::clamp<uint32_t>(genotypes, 16, 512);
         len       = std::clamp<uint32_t>(len, 16, 96);
         gens      = std::clamp<uint32_t>(gens, 10, 150);
-        auto cloud = generate_quasispecies_cloud(genotypes, len, PolymerKind::RNA, 1971);
+        auto cloud = generate_quasispecies_cloud(genotypes, len, PolymerKind::RNA, resolve_seed(seed));
         std::vector<double> mus;
         double mu_max = std::min(0.28, std::max(0.10, 3.0 * std::log(std::max(sigma, 1.5)) / len));
         for (int i = 0; i <= 16; ++i) mus.push_back(mu_max * i / 16.0);
@@ -191,16 +192,17 @@ int32_t abio_run_quasispecies_json(AbioEngineHandle* h, uint32_t genotypes, uint
 }
 
 int32_t abio_run_raf_sweep_json(AbioEngineHandle* h, uint32_t species, uint32_t len,
-                                uint32_t steps, char* out, uint32_t cap) {
+                                uint32_t steps, uint64_t seed, char* out, uint32_t cap) {
     if (!h) return -1;
     try {
         species = std::clamp<uint32_t>(species, 32, 256);
         len     = std::clamp<uint32_t>(len, 24, 96);
         steps   = std::clamp<uint32_t>(steps, 20, 150);
-        auto pool = generate_prebiotic_pool(species, len, PrebioticPoolType::AutocatalyticPairs, PolymerKind::RNA, 1986);
+        uint64_t eff_seed = resolve_seed(seed);
+        auto pool = generate_prebiotic_pool(species, len, PrebioticPoolType::AutocatalyticPairs, PolymerKind::RNA, eff_seed);
         std::vector<double> ps = {0.0, 0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.16, 0.20, 0.24};
         DualRunTelemetry tel;
-        auto all = h->backend.run_autocatalytic_sweep(pool, ps, steps, 0.05f, 1986, &tel);
+        auto all = h->backend.run_autocatalytic_sweep(pool, ps, steps, 0.05f, eff_seed, &tel);
 
         std::ostringstream os;
         os << std::fixed << std::setprecision(4);
@@ -221,14 +223,14 @@ int32_t abio_run_raf_sweep_json(AbioEngineHandle* h, uint32_t species, uint32_t 
 }
 
 int32_t abio_run_coop_race_json(AbioEngineHandle* h, uint32_t n_coop, uint32_t n_self,
-                                uint32_t steps, char* out, uint32_t cap) {
+                                uint32_t steps, uint64_t seed, double noise_sigma, char* out, uint32_t cap) {
     if (!h) return -1;
     try {
         n_coop = std::clamp<uint32_t>(n_coop, 4, 64);
         n_self = std::clamp<uint32_t>(n_self, 4, 64);
         steps  = std::clamp<uint32_t>(steps, 20, 200);
         DualRunTelemetry tel;
-        auto r = h->backend.run_coop_vs_selfish(n_coop, n_self, steps, 0.08f, &tel);
+        auto r = h->backend.run_coop_vs_selfish(n_coop, n_self, steps, 0.08f, &tel, resolve_seed(seed), noise_sigma);
 
         std::ostringstream os;
         os << std::fixed << std::setprecision(4);
@@ -252,13 +254,13 @@ int32_t abio_run_coop_race_json(AbioEngineHandle* h, uint32_t n_coop, uint32_t n
 }
 
 int32_t abio_run_homology_json(AbioEngineHandle* h, uint32_t count, uint32_t len,
-                               uint32_t k, float tau, char* out, uint32_t cap) {
+                               uint32_t k, float tau, uint64_t seed, char* out, uint32_t cap) {
     if (!h) return -1;
     try {
         count = std::clamp<uint32_t>(count, 32, 2048);
         len   = std::clamp<uint32_t>(len, 24, 128);
         if (k != 3 && k != 4) k = 4;
-        auto seqs = generate_prebiotic_pool(count, len, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::RNA, 9000 + count);
+        auto seqs = generate_prebiotic_pool(count, len, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::RNA, resolve_seed(seed));
         DualRunTelemetry tel;
         auto r = h->backend.run_homology_search(seqs, k, tau, 10, &tel);
         double pairs_m = (static_cast<double>(count) * (count - 1) * 0.5) / 1e6;
@@ -290,16 +292,17 @@ int32_t abio_run_homology_json(AbioEngineHandle* h, uint32_t count, uint32_t len
 }
 
 int32_t abio_run_wetdry_json(AbioEngineHandle* h, uint32_t pop, uint32_t len, uint32_t cycles,
-                             double hydrolysis, double ligation, double mutation,
+                             double hydrolysis, double ligation, double mutation, uint64_t seed,
                              char* out, uint32_t cap) {
     if (!h) return -1;
     try {
         pop    = std::clamp<uint32_t>(pop, 16, 128);
         len    = std::clamp<uint32_t>(len, 20, 64);
         cycles = std::clamp<uint32_t>(cycles, 4, 60);
-        auto init = generate_prebiotic_pool(pop, len, PrebioticPoolType::RandomUniform, PolymerKind::RNA, 2026);
+        uint64_t eff_seed = resolve_seed(seed);
+        auto init = generate_prebiotic_pool(pop, len, PrebioticPoolType::RandomUniform, PolymerKind::RNA, eff_seed);
         DualRunTelemetry tel;
-        auto r = h->backend.run_wet_dry_evolution(init, cycles, hydrolysis, ligation, mutation, 308.15, 353.15, 2026, &tel);
+        auto r = h->backend.run_wet_dry_evolution(init, cycles, hydrolysis, ligation, mutation, 308.15, 353.15, eff_seed, &tel);
 
         std::ostringstream os;
         os << std::fixed << std::setprecision(4);
@@ -325,16 +328,19 @@ int32_t abio_run_wetdry_json(AbioEngineHandle* h, uint32_t pop, uint32_t len, ui
 }
 
 int32_t abio_run_neutral_net_json(AbioEngineHandle* h, const char* seq_or_empty, uint32_t len,
-                                  uint32_t neighbors, double temp_k, char* out, uint32_t cap) {
+                                  uint32_t neighbors, double temp_k, uint64_t seed, char* out, uint32_t cap) {
     if (!h) return -1;
     try {
         neighbors = std::clamp<uint32_t>(neighbors, 16, 256);
         len       = std::clamp<uint32_t>(len, 16, 64);
+        uint64_t eff_seed = resolve_seed(seed);
         SequenceRecord focal = (seq_or_empty && seq_or_empty[0])
             ? make_sequence_from_str("focal_custom", seq_or_empty, PolymerKind::RNA)
-            : make_sequence_from_str("proto_ribo_hairpin", "GGCCGCGAUUGCGGCCAAAAGGCCGCGAUUGCGGCCAAAG", PolymerKind::RNA);
+            : ((seed == 1994ULL)
+                ? make_sequence_from_str("proto_ribo_hairpin", "GGCCGCGAUUGCGGCCAAAAGGCCGCGAUUGCGGCCAAAG", PolymerKind::RNA)
+                : generate_prebiotic_pool(1, len, PrebioticPoolType::ProtoRibozymePool, PolymerKind::RNA, eff_seed)[0]);
         DualRunTelemetry tel;
-        auto r = h->backend.run_neutral_network(focal, temp_k, neighbors, 1994, &tel);
+        auto r = h->backend.run_neutral_network(focal, temp_k, neighbors, eff_seed, &tel);
 
         std::ostringstream os;
         os << std::fixed << std::setprecision(4);
@@ -346,6 +352,74 @@ int32_t abio_run_neutral_net_json(AbioEngineHandle* h, const char* seq_or_empty,
            << ",\"unique\":" << r.unique_structures << ",\"eps\":" << r.structural_evolvability
            << ",\"mean_dbp\":" << r.mean_bp_distance << ",\"mean_dmfe\":" << r.mean_delta_mfe_kcal
            << ",\"items_card0\":" << tel.items_card0 << ",\"items_card1\":" << tel.items_card1 << "}";
+        return write_buf(os.str(), out, cap);
+    } catch (const std::exception& e) {
+        return write_buf(std::string("{\"error\":\"") + jesc(e.what()) + "\"}", out, cap);
+    }
+}
+
+int32_t abio_run_evo_search_json(AbioEngineHandle* h, int32_t target, uint32_t gens,
+                                 uint64_t seed, double temp_k, int32_t is_dna, char* out, uint32_t cap) {
+    if (!h) return -1;
+    try {
+        ExperimentTarget tgt = static_cast<ExperimentTarget>(std::clamp(target, 0, 6));
+        PolymerKind kind = is_dna ? PolymerKind::DNA : PolymerKind::RNA;
+        gens = std::clamp<uint32_t>(gens, 4, 80);
+        DualRunTelemetry tel;
+        auto r = h->backend.run_evo_search(tgt, gens, seed, temp_k, kind, &tel);
+
+        std::ostringstream os;
+        os << std::fixed << std::setprecision(4);
+        os << "{\"experiment\":\"" << jesc(r.experiment) << "\",\"backend\":\"" << jesc(r.backend_name)
+           << "\",\"generations\":" << r.generations << ",\"seed_used\":" << r.seed_used
+           << ",\"metric\":\"" << jesc(r.metric_label) << "\",\"init\":" << r.initial_score
+           << ",\"best\":" << r.best_score << ",\"delta\":" << r.improvement_delta
+           << ",\"summary\":\"" << jesc(r.best_summary) << "\",\"best_seq\":\"" << jesc(r.best_sequence)
+           << "\",\"best_db\":\"" << jesc(r.best_dot_bracket) << "\",\"compute_ms\":" << r.compute_ms
+           << ",\"items_card0\":" << tel.items_card0 << ",\"items_card1\":" << tel.items_card1
+           << ",\"traj\":[";
+        for (size_t i = 0; i < r.score_trajectory.size(); ++i) {
+            if (i > 0) os << ",";
+            os << r.score_trajectory[i];
+        }
+        os << "]}";
+        return write_buf(os.str(), out, cap);
+    } catch (const std::exception& e) {
+        return write_buf(std::string("{\"error\":\"") + jesc(e.what()) + "\"}", out, cap);
+    }
+}
+
+int32_t abio_run_monte_carlo_json(AbioEngineHandle* h, int32_t target, uint32_t trials,
+                                  uint64_t seed, double temp_k, char* out, uint32_t cap) {
+    if (!h) return -1;
+    try {
+        ExperimentTarget tgt = static_cast<ExperimentTarget>(std::clamp(target, 0, 6));
+        trials = std::clamp<uint32_t>(trials, 4, 128);
+        DualRunTelemetry tel;
+        auto r = h->backend.run_monte_carlo(tgt, trials, seed, temp_k, &tel);
+
+        std::ostringstream os;
+        os << std::fixed << std::setprecision(4);
+        os << "{\"experiment\":\"" << jesc(r.experiment) << "\",\"backend\":\"" << jesc(r.backend_name)
+           << "\",\"metric\":\"" << jesc(r.metric_name) << "\",\"criterion\":\"" << jesc(r.phase_criterion)
+           << "\",\"trials\":" << r.trials << ",\"base_seed\":" << r.base_seed
+           << ",\"mean\":" << r.mean << ",\"std\":" << r.std_dev
+           << ",\"ci_lo\":" << r.ci95_low << ",\"ci_hi\":" << r.ci95_high
+           << ",\"min\":" << r.min_val << ",\"p05\":" << r.p05
+           << ",\"median\":" << r.median << ",\"p95\":" << r.p95 << ",\"max\":" << r.max_val
+           << ",\"phase_prob\":" << r.phase_transition_prob << ",\"compute_ms\":" << r.compute_ms
+           << ",\"items_card0\":" << tel.items_card0 << ",\"items_card1\":" << tel.items_card1
+           << ",\"hist\":[";
+        for (size_t i = 0; i < r.hist_counts.size(); ++i) {
+            if (i > 0) os << ",";
+            os << r.hist_counts[i];
+        }
+        os << "],\"samples\":[";
+        for (size_t i = 0; i < r.samples.size(); ++i) {
+            if (i > 0) os << ",";
+            os << r.samples[i];
+        }
+        os << "]}";
         return write_buf(os.str(), out, cap);
     } catch (const std::exception& e) {
         return write_buf(std::string("{\"error\":\"") + jesc(e.what()) + "\"}", out, cap);

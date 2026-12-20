@@ -37,32 +37,40 @@ extern "C" {
 
     fn abio_run_fold_json(
         h: *mut AbioEngineHandle, seq_or_empty: *const c_char, count: u32,
-        len: u32, temp_k: c_double, is_dna: c_int, out: *mut c_char, cap: u32,
+        len: u32, temp_k: c_double, is_dna: c_int, seed: u64, out: *mut c_char, cap: u32,
     ) -> i32;
     fn abio_run_quasispecies_json(
         h: *mut AbioEngineHandle, genotypes: u32, len: u32, sigma: c_double, gens: u32,
-        out: *mut c_char, cap: u32,
+        seed: u64, out: *mut c_char, cap: u32,
     ) -> i32;
     fn abio_run_raf_sweep_json(
         h: *mut AbioEngineHandle, species: u32, len: u32, steps: u32,
-        out: *mut c_char, cap: u32,
+        seed: u64, out: *mut c_char, cap: u32,
     ) -> i32;
     fn abio_run_coop_race_json(
         h: *mut AbioEngineHandle, n_coop: u32, n_self: u32, steps: u32,
-        out: *mut c_char, cap: u32,
+        seed: u64, noise_sigma: c_double, out: *mut c_char, cap: u32,
     ) -> i32;
     fn abio_run_homology_json(
         h: *mut AbioEngineHandle, count: u32, len: u32, k: u32, tau: c_float,
-        out: *mut c_char, cap: u32,
+        seed: u64, out: *mut c_char, cap: u32,
     ) -> i32;
     fn abio_run_wetdry_json(
         h: *mut AbioEngineHandle, pop: u32, len: u32, cycles: u32,
-        hydrolysis: c_double, ligation: c_double, mutation: c_double,
+        hydrolysis: c_double, ligation: c_double, mutation: c_double, seed: u64,
         out: *mut c_char, cap: u32,
     ) -> i32;
     fn abio_run_neutral_net_json(
         h: *mut AbioEngineHandle, seq_or_empty: *const c_char, len: u32,
-        neighbors: u32, temp_k: c_double, out: *mut c_char, cap: u32,
+        neighbors: u32, temp_k: c_double, seed: u64, out: *mut c_char, cap: u32,
+    ) -> i32;
+    fn abio_run_evo_search_json(
+        h: *mut AbioEngineHandle, target: i32, gens: u32,
+        seed: u64, temp_k: c_double, is_dna: c_int, out: *mut c_char, cap: u32,
+    ) -> i32;
+    fn abio_run_monte_carlo_json(
+        h: *mut AbioEngineHandle, target: i32, trials: u32,
+        seed: u64, temp_k: c_double, out: *mut c_char, cap: u32,
     ) -> i32;
     fn abio_bench_kernels_json(
         h: *mut AbioEngineHandle, rows: u32, cols: u32, out: *mut c_char, cap: u32,
@@ -225,6 +233,50 @@ pub struct NeutralNetReport {
 }
 
 #[derive(Clone, Debug, Deserialize, Default)]
+pub struct EvoSearchReport {
+    pub experiment: String,
+    pub backend: String,
+    pub generations: u32,
+    pub seed_used: u64,
+    pub metric: String,
+    pub init: f64,
+    pub best: f64,
+    pub delta: f64,
+    pub summary: String,
+    pub best_seq: String,
+    pub best_db: String,
+    pub compute_ms: f64,
+    pub items_card0: u32,
+    pub items_card1: u32,
+    pub traj: Vec<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Default)]
+pub struct MonteCarloReport {
+    pub experiment: String,
+    pub backend: String,
+    pub metric: String,
+    pub criterion: String,
+    pub trials: u32,
+    pub base_seed: u64,
+    pub mean: f64,
+    pub std: f64,
+    pub ci_lo: f64,
+    pub ci_hi: f64,
+    pub min: f64,
+    pub p05: f64,
+    pub median: f64,
+    pub p95: f64,
+    pub max: f64,
+    pub phase_prob: f64,
+    pub compute_ms: f64,
+    pub items_card0: u32,
+    pub items_card1: u32,
+    pub hist: Vec<u32>,
+    pub samples: Vec<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Default)]
 pub struct KernelEntry {
     pub name: String,
     pub card: String,
@@ -333,41 +385,53 @@ impl AbioEngine {
         Ok(parsed)
     }
 
-    pub fn run_fold(&mut self, count: u32, len: u32, temp_k: f64, is_dna: bool) -> Result<FoldReport> {
+    pub fn run_fold(&mut self, count: u32, len: u32, temp_k: f64, is_dna: bool, seed: u64) -> Result<FoldReport> {
         let empty = CString::new("")?;
         self.call_json(|p, b, c| unsafe {
-            abio_run_fold_json(p, empty.as_ptr(), count, len, temp_k, is_dna as c_int, b, c)
+            abio_run_fold_json(p, empty.as_ptr(), count, len, temp_k, is_dna as c_int, seed, b, c)
         })
     }
 
-    pub fn run_quasispecies(&mut self, genotypes: u32, len: u32, sigma: f64, gens: u32) -> Result<QsReport> {
+    pub fn run_quasispecies(&mut self, genotypes: u32, len: u32, sigma: f64, gens: u32, seed: u64) -> Result<QsReport> {
         self.call_json(|p, b, c| unsafe {
-            abio_run_quasispecies_json(p, genotypes, len, sigma, gens, b, c)
+            abio_run_quasispecies_json(p, genotypes, len, sigma, gens, seed, b, c)
         })
     }
 
-    pub fn run_raf_sweep(&mut self, species: u32, len: u32, steps: u32) -> Result<RafReport> {
-        self.call_json(|p, b, c| unsafe { abio_run_raf_sweep_json(p, species, len, steps, b, c) })
+    pub fn run_raf_sweep(&mut self, species: u32, len: u32, steps: u32, seed: u64) -> Result<RafReport> {
+        self.call_json(|p, b, c| unsafe { abio_run_raf_sweep_json(p, species, len, steps, seed, b, c) })
     }
 
-    pub fn run_coop_race(&mut self, n_coop: u32, n_self: u32, steps: u32) -> Result<CoopRaceReport> {
-        self.call_json(|p, b, c| unsafe { abio_run_coop_race_json(p, n_coop, n_self, steps, b, c) })
+    pub fn run_coop_race(&mut self, n_coop: u32, n_self: u32, steps: u32, seed: u64, noise: f64) -> Result<CoopRaceReport> {
+        self.call_json(|p, b, c| unsafe { abio_run_coop_race_json(p, n_coop, n_self, steps, seed, noise, b, c) })
     }
 
-    pub fn run_homology(&mut self, count: u32, len: u32, k: u32, tau: f32) -> Result<HomReport> {
-        self.call_json(|p, b, c| unsafe { abio_run_homology_json(p, count, len, k, tau, b, c) })
+    pub fn run_homology(&mut self, count: u32, len: u32, k: u32, tau: f32, seed: u64) -> Result<HomReport> {
+        self.call_json(|p, b, c| unsafe { abio_run_homology_json(p, count, len, k, tau, seed, b, c) })
     }
 
-    pub fn run_wetdry(&mut self, pop: u32, len: u32, cycles: u32) -> Result<WetDryReport> {
+    pub fn run_wetdry(&mut self, pop: u32, len: u32, cycles: u32, seed: u64) -> Result<WetDryReport> {
         self.call_json(|p, b, c| unsafe {
-            abio_run_wetdry_json(p, pop, len, cycles, 0.14, 0.16, 0.012, b, c)
+            abio_run_wetdry_json(p, pop, len, cycles, 0.14, 0.16, 0.012, seed, b, c)
         })
     }
 
-    pub fn run_neutral_net(&mut self, len: u32, neighbors: u32, temp_k: f64) -> Result<NeutralNetReport> {
+    pub fn run_neutral_net(&mut self, len: u32, neighbors: u32, temp_k: f64, seed: u64) -> Result<NeutralNetReport> {
         let empty = CString::new("")?;
         self.call_json(|p, b, c| unsafe {
-            abio_run_neutral_net_json(p, empty.as_ptr(), len, neighbors, temp_k, b, c)
+            abio_run_neutral_net_json(p, empty.as_ptr(), len, neighbors, temp_k, seed, b, c)
+        })
+    }
+
+    pub fn run_evo_search(&mut self, target: i32, gens: u32, seed: u64, temp_k: f64, is_dna: bool) -> Result<EvoSearchReport> {
+        self.call_json(|p, b, c| unsafe {
+            abio_run_evo_search_json(p, target, gens, seed, temp_k, is_dna as c_int, b, c)
+        })
+    }
+
+    pub fn run_monte_carlo(&mut self, target: i32, trials: u32, seed: u64, temp_k: f64) -> Result<MonteCarloReport> {
+        self.call_json(|p, b, c| unsafe {
+            abio_run_monte_carlo_json(p, target, trials, seed, temp_k, b, c)
         })
     }
 

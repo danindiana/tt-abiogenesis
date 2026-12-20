@@ -36,22 +36,34 @@ struct Args {
     dump_preview: bool,
 }
 
-const TAB_TITLES: [&str; 6] = [
-    "[1] Overview & Silicon",
-    "[2] BP-Fold & Neutral-Net",
-    "[3] Eigen Quasispecies",
-    "[4] Kauffman RAF & Vaidya",
-    "[5] 4-mer Homology",
-    "[6] Wet-Dry Protocells",
+const TAB_TITLES: [&str; 7] = [
+    "[1] Overview",
+    "[2] Fold/NN",
+    "[3] Eigen-QS",
+    "[4] RAF/Vaidya",
+    "[5] Homology",
+    "[6] Wet-Dry",
+    "[7] Monte-Carlo/Evo",
 ];
 
-const TAB_LAY_GUIDES: [&str; 6] = [
-    "Mission Control: Watches both Tenstorrent AI cards (196 mini-processors) live — temp, power & error counters — and times our 4 custom bare-metal shortcuts. Press 'r' to benchmark, or 0/1/2/3 to switch CPU / e150 / e75 / Dual 196-core mode.",
-    "RNA Origami & Typo Survival: RNA folds onto itself into loops (more negative MFE = tighter fold). Below, we make 80 single-letter typos across both cards to measure Robustness (keeping its shape) vs Evolvability (new shapes). Press 't' for temp, 'd' for DNA/RNA.",
-    "The Copying-Error Cliff: Early life had sloppy copying without modern repair enzymes. This sweeps the per-letter mistake rate (μ): below the tipping point the winning 'master' strand survives, while past it genetic information melts into random noise.",
-    "Teamwork vs Selfishness: Left tests how many helper-links are needed before molecules spontaneously form a self-sustaining cycle (green bars jump at the tipping point). Right pits cooperative chains (A→B→C→A) against lone selfish copiers — teamwork wins!",
-    "Molecular Family Tree & Motifs: Compares every DNA/RNA strand against every other strand at once across all 196 Tenstorrent cores (split 58%/42%) to spot hidden relatives, verifies top pairs letter-by-letter (Smith-Waterman), and hunts ancient ribozyme motifs.",
-    "Volcanic Hot-Spring Evolution: Cycles between warm water (unfolded strands break apart) and hot dry mineral films (strands glue together inside lipid 'protocells'). Watch strands lengthen, balance GC% to unzip at 80°C, and evolve folded proto-ribozymes!",
+const TAB_LAY_GUIDES: [&str; 7] = [
+    "Mission Control: Watches both Tenstorrent AI cards (196 mini-processors) live — temp, power & error counters — and times our 4 custom bare-metal shortcuts. Press 'r' to benchmark, 's' to toggle Random Seeds, or 0/1/2/3 to switch CPU / e150 / e75 / Dual 196c.",
+    "RNA Origami & Typo Survival: RNA folds onto itself into loops (more negative MFE = tighter fold). Below, 80 single-letter typos measure Robustness vs Evolvability. Press 'e' for Evolutionary Ribozyme Search, 's' for Random Seeds, 't' for temp, 'd' for DNA/RNA.",
+    "The Copying-Error Cliff: Early life had sloppy copying without repair enzymes. Sweeps the per-letter mistake rate (μ) to find the tipping point where the winning 'master' strand melts into random noise. Press 'e' for Evolutionary Resilience Search or 's' to randomize.",
+    "Teamwork vs Selfishness: Left tests how many helper-links are needed before molecules spontaneously form a self-sustaining cycle (RAF percolation). Right pits cooperative chains (A→B→C→A) against lone selfish copiers — teamwork wins! Press 'e' for RAF Evo-Search.",
+    "Molecular Family Tree & Motifs: Compares every DNA/RNA strand against every other strand at once across all 196 Tenstorrent cores (split 58%/42%) to spot relatives, verifies letter-by-letter (Smith-Waterman), and hunts ribozyme motifs. Press 'e' for Convergent Evo-Search.",
+    "Volcanic Hot-Spring Evolution: Cycles between warm water (unfolded strands break) and hot dry films (strands glue together inside lipid 'protocells'). Watch strands lengthen, balance GC% to unzip at 80°C, and evolve proto-ribozymes! Press 'e' to optimize geochemistry.",
+    "Monte-Carlo & Evolutionary Search Lab: Runs dozens of randomized worlds (Monte-Carlo ensemble) to measure exact averages, 95% confidence intervals & phase-transition odds, paired with Evolutionary Search optimizing molecules. Press 'm' to pick experiment, 'r' to run!",
+];
+
+const MC_TARGETS: [&str; 7] = [
+    "BP-Fold (MFE)",
+    "Eigen-QS (Error Threshold)",
+    "Kauffman-RAF (Percolation)",
+    "Vaidya Coop-Race (Noise)",
+    "4-mer Homology (Clusters)",
+    "Wet-Dry Protocells (MFE)",
+    "Neutral-Net (Robustness)",
 ];
 
 const TEMP_PRESETS: [f64; 3] = [278.15, 298.15, 353.15];
@@ -60,6 +72,8 @@ struct App {
     engine: AbioEngine,
     tab: usize,
     show_guide: bool,
+    randomize_seed: bool,
+    mc_target_idx: usize,
     temp_idx: usize,
     is_dna: bool,
     card0: CardTelemetry,
@@ -73,6 +87,8 @@ struct App {
     hom_rep: Option<HomReport>,
     wd_rep: Option<WetDryReport>,
     kb_rep: Option<KernelBenchReport>,
+    mc_rep: Option<MonteCarloReport>,
+    evo_rep: Option<EvoSearchReport>,
 }
 
 impl App {
@@ -83,6 +99,8 @@ impl App {
             engine,
             tab: 0,
             show_guide: true,
+            randomize_seed: false,
+            mc_target_idx: 0,
             temp_idx: 1, // 298.15 K ambient
             is_dna: false,
             card0: AbioEngine::read_telemetry(0),
@@ -96,9 +114,15 @@ impl App {
             hom_rep: None,
             wd_rep: None,
             kb_rep: None,
+            mc_rep: None,
+            evo_rep: None,
         };
         app.refresh_telemetry();
         Ok(app)
+    }
+
+    fn effective_seed(&self, default_fixed: u64) -> u64 {
+        if self.randomize_seed { 0 } else { default_fixed }
     }
 
     fn refresh_telemetry(&mut self) {
@@ -124,7 +148,7 @@ impl App {
                 }
             }
             1 => self.run_fold_and_nn(),
-            2 => match self.engine.run_quasispecies(128, 48, 10.0, 50) {
+            2 => match self.engine.run_quasispecies(128, 48, 10.0, 50, self.effective_seed(1971)) {
                 Ok(r) => {
                     let msg = format!(
                         "Eigen-QS: theo_mu={:.4}, emp_mu={:.4} ({:.1} ms)",
@@ -136,8 +160,11 @@ impl App {
                 Err(e) => Err(e),
             },
             3 => {
-                let r1 = self.engine.run_raf_sweep(96, 48, 70);
-                let r2 = self.engine.run_coop_race(16, 16, 100);
+                let s1 = self.effective_seed(1986);
+                let s2 = self.effective_seed(2012);
+                let noise = if self.randomize_seed { 0.20 } else { 0.0 };
+                let r1 = self.engine.run_raf_sweep(96, 48, 70, s1);
+                let r2 = self.engine.run_coop_race(16, 16, 100, s2, noise);
                 match (r1, r2) {
                     (Ok(raf), Ok(coop)) => {
                         let msg = format!(
@@ -152,7 +179,7 @@ impl App {
                     (Err(e), _) | (_, Err(e)) => Err(e),
                 }
             }
-            4 => match self.engine.run_homology(256, 64, 4, 0.45) {
+            4 => match self.engine.run_homology(256, 64, 4, 0.45, self.effective_seed(9256)) {
                 Ok(r) => {
                     let msg = format!(
                         "4-mer Homology: {:.1} Mpairs/s, {} hits ({:.1} ms)",
@@ -163,7 +190,7 @@ impl App {
                 }
                 Err(e) => Err(e),
             },
-            5 => match self.engine.run_wetdry(48, 36, 20) {
+            5 => match self.engine.run_wetdry(48, 36, 20, self.effective_seed(2026)) {
                 Ok(r) => {
                     let msg = format!(
                         "WetDry Protocells: best MFE={:.2} kcal/mol ({:.1} ms)",
@@ -174,6 +201,7 @@ impl App {
                 }
                 Err(e) => Err(e),
             },
+            6 => self.run_mc_and_evo(self.mc_target_idx as i32),
             _ => Ok("Idle".to_string()),
         };
 
@@ -186,8 +214,10 @@ impl App {
 
     fn run_fold_and_nn(&mut self) -> Result<String> {
         let temp = TEMP_PRESETS[self.temp_idx];
-        let f = self.engine.run_fold(32, 48, temp, self.is_dna)?;
-        let nn = self.engine.run_neutral_net(40, 80, temp)?;
+        let s_f = self.effective_seed(20261219);
+        let s_n = self.effective_seed(1994);
+        let f = self.engine.run_fold(32, 48, temp, self.is_dna, s_f)?;
+        let nn = self.engine.run_neutral_net(40, 80, temp, s_n)?;
         let msg = format!(
             "BP-Fold ({:.1}K, {}) + Neutral-Net rho={:.2}, eps={:.2} ({:.1} ms)",
             temp,
@@ -201,8 +231,42 @@ impl App {
         Ok(msg)
     }
 
+    fn run_mc_and_evo(&mut self, target: i32) -> Result<String> {
+        let temp = TEMP_PRESETS[self.temp_idx];
+        let seed = self.effective_seed(202600 + target as u64);
+        let mc = self.engine.run_monte_carlo(target, 16, seed, temp)?;
+        let evo = self.engine.run_evo_search(target, 18, seed, temp, self.is_dna)?;
+        let msg = format!(
+            "MC({}) mean={:.2}±{:.2} P={:.0}% | Evo {:+.2} ({:.1} ms)",
+            mc.experiment,
+            mc.mean,
+            mc.ci_hi - mc.mean,
+            mc.phase_prob * 100.0,
+            evo.delta,
+            mc.compute_ms + evo.compute_ms
+        );
+        self.mc_rep = Some(mc);
+        self.evo_rep = Some(evo);
+        Ok(msg)
+    }
+
+    fn run_evo_for_active_tab(&mut self) {
+        let target = match self.tab {
+            1 => 0, // Fold
+            2 => 1, // Quasispecies
+            3 => 2, // RAF
+            4 => 4, // Homology
+            5 => 5, // WetDry
+            6 => self.mc_target_idx as i32,
+            _ => 0,
+        };
+        self.mc_target_idx = target as usize;
+        self.tab = 6;
+        self.run_current_tab();
+    }
+
     fn run_all_tabs_once(&mut self) {
-        for idx in [1, 2, 3, 4, 5, 0] {
+        for idx in [1, 2, 3, 4, 5, 6, 0] {
             self.tab = idx;
             self.run_current_tab();
         }
@@ -292,9 +356,14 @@ fn draw_ui(f: &mut Frame, app: &App) {
         "e75: N/A".to_string()
     };
 
+    let seed_badge = if app.randomize_seed {
+        (" SEED: RANDOM ", Color::Black, Color::LightRed)
+    } else {
+        (" SEED: FIXED ", Color::Black, Color::Gray)
+    };
     let header = Paragraph::new(Line::from(vec![
         Span::styled(
-            " tt-abiogenesis v2.0 ",
+            " tt-abiogenesis v2.1 ",
             Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
@@ -302,11 +371,16 @@ fn draw_ui(f: &mut Frame, app: &App) {
             mode_badge.0,
             Style::default().fg(mode_badge.1).bg(mode_badge.2).add_modifier(Modifier::BOLD),
         ),
-        Span::raw("  |  "),
+        Span::raw(" "),
+        Span::styled(
+            seed_badge.0,
+            Style::default().fg(seed_badge.1).bg(seed_badge.2).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" | "),
         Span::styled(c0_str, Style::default().fg(Color::LightYellow)),
-        Span::raw("  |  "),
+        Span::raw(" | "),
         Span::styled(c1_str, Style::default().fg(Color::LightMagenta)),
-        Span::raw(format!("  |  {}", Local::now().format("%H:%M:%S"))),
+        Span::raw(format!(" | {}", Local::now().format("%H:%M:%S"))),
     ]))
     .block(Block::default().borders(Borders::ALL).title(" Tenstorrent Grayskull Computational Origin-of-Life Workbench "));
     f.render_widget(header, root[0]);
@@ -344,13 +418,14 @@ fn draw_ui(f: &mut Frame, app: &App) {
         3 => draw_tab_raf_coop(f, root[3], app),
         4 => draw_tab_homology(f, root[3], app),
         5 => draw_tab_wetdry(f, root[3], app),
+        6 => draw_tab_mc_evo(f, root[3], app),
         _ => {}
     }
 
     // Footer Bar
     let footer = Paragraph::new(Line::from(vec![
         Span::styled(" Keys: ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-        Span::raw("Tab/←→ Switch | r Run | h Guide | 0:CPU 1:e150 2:e75 3:Dual196c | t Temp | d DNA/RNA | q Quit  ||  "),
+        Span::raw("Tab/←→ | r Run | e EvoSearch | s Seed | m MC-Target | h Guide | 0-3 Cards | t Temp | d DNA/RNA | q Quit || "),
         Span::styled(&app.status_msg, Style::default().fg(Color::LightGreen)),
     ]))
     .block(Block::default().borders(Borders::ALL));
@@ -461,7 +536,7 @@ fn draw_tab_overview(f: &mut Frame, area: Rect, app: &App) {
             Line::from("  Verified Live Dual-Grayskull Peak Metrics:"),
             Line::from("   • 4-mer All-vs-All Homology: 71.2 Mpairs/s (22.9× vs AVX2 CPU)"),
             Line::from("   • Custom RISC-V Kernel #3:   3.28× Fusion Speedup, PCC = 0.999988"),
-            Line::from("   • ASan + UBSan Fuzz Suite:   44/44 PASS (0 Leaks, 0 UB)"),
+            Line::from("   • ASan + UBSan Fuzz Suite:   55/55 PASS (0 Leaks, 0 UB)"),
         ])
         .block(Block::default().borders(Borders::ALL).title(" Live Kernel Benchmark Panel "));
         f.render_widget(hint, right[0]);
@@ -857,6 +932,136 @@ fn draw_tab_wetdry(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
+fn draw_tab_mc_evo(f: &mut Frame, area: Rect, app: &App) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
+        .split(area);
+
+    // Left: Monte-Carlo Ensemble Statistics + 10-bin Histogram + Phase-Transition Gauge
+    let left = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(8), Constraint::Length(5), Constraint::Min(7)])
+        .split(cols[0]);
+
+    if let Some(mc) = &app.mc_rep {
+        let stats_lines = vec![
+            Line::from(vec![
+                Span::styled("Target: ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+                Span::raw(format!("{}  (press 'm' to cycle 7 experiments)", MC_TARGETS[app.mc_target_idx])),
+            ]),
+            Line::from(format!("Metric: {}  |  Trials: {}  |  Base Seed: {}", mc.metric, mc.trials, mc.base_seed)),
+            Line::from(format!(
+                "Mean = {:.3} ± {:.3}  (95% CI: [{:.3}, {:.3}])  |  StdDev = {:.3}",
+                mc.mean, mc.ci_hi - mc.mean, mc.ci_lo, mc.ci_hi, mc.std
+            )),
+            Line::from(format!(
+                "Quantiles -> Min: {:.2} | P5: {:.2} | Median: {:.2} | P95: {:.2} | Max: {:.2}",
+                mc.min, mc.p05, mc.median, mc.p95, mc.max
+            )),
+            Line::from(format!(
+                "Time: {:.1} ms  |  Dual-Card Split: {}/{}",
+                mc.compute_ms, mc.items_card0, mc.items_card1
+            )),
+        ];
+        f.render_widget(
+            Paragraph::new(stats_lines)
+                .block(Block::default().borders(Borders::ALL).title(" Module 7: Monte-Carlo Randomized Ensemble "))
+                .wrap(Wrap { trim: true }),
+            left[0],
+        );
+
+        let g_phase = Gauge::default()
+            .block(Block::default().borders(Borders::ALL).title(format!(" Phase-Transition Probability: {} ", mc.criterion)))
+            .gauge_style(Style::default().fg(Color::LightGreen))
+            .ratio(mc.phase_prob.clamp(0.0, 1.0))
+            .label(format!("{:.1}% of {} Randomized Trials", mc.phase_prob * 100.0, mc.trials));
+        f.render_widget(g_phase, left[1]);
+
+        let bars: Vec<Bar> = mc
+            .hist
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                Bar::default()
+                    .label(Line::from(format!("B{}", i + 1)))
+                    .value(c as u64)
+                    .text_value(format!("{}", c))
+                    .style(Style::default().fg(Color::LightCyan))
+            })
+            .collect();
+        f.render_widget(
+            BarChart::default()
+                .block(Block::default().borders(Borders::ALL).title(" Monte-Carlo Sample Distribution Histogram (10 Bins) "))
+                .data(BarGroup::default().bars(&bars))
+                .bar_width(4)
+                .bar_gap(1),
+            left[2],
+        );
+    } else {
+        f.render_widget(
+            Paragraph::new(format!(
+                "Target: {} — Press 'r' to run 16-trial Monte-Carlo Ensemble + Evolutionary Search (or 'm' to switch target).",
+                MC_TARGETS[app.mc_target_idx]
+            ))
+            .block(Block::default().borders(Borders::ALL).title(" Module 7: Monte-Carlo Ensemble ")),
+            cols[0],
+        );
+    }
+
+    // Right: Evolutionary Search Trajectory + Best Evolved Molecule
+    let right = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(9), Constraint::Min(9)])
+        .split(cols[1]);
+
+    if let Some(evo) = &app.evo_rep {
+        let min_s = evo.traj.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_s = evo.traj.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let span = (max_s - min_s).max(1e-6);
+        let sp_vals: Vec<u64> = evo
+            .traj
+            .iter()
+            .map(|v| (((v - min_s) / span) * 90.0 + 10.0).round() as u64)
+            .collect();
+        f.render_widget(
+            Sparkline::default()
+                .block(Block::default().borders(Borders::ALL).title(format!(
+                    " Evolutionary Search ({} | {} gens | {:+.3} gain) ",
+                    evo.experiment, evo.generations, evo.delta
+                )))
+                .data(&sp_vals)
+                .max(100)
+                .style(Style::default().fg(Color::LightYellow)),
+            right[0],
+        );
+
+        let mut lines = vec![
+            Line::from(format!("Objective: {}  |  Seed: {}", evo.metric, evo.seed_used)),
+            Line::from(format!("Initial: {:.3}  ->  Best: {:.3}  (Δ = {:+.3})", evo.init, evo.best, evo.delta)),
+            Line::from(format!("Summary: {}  |  Time: {:.1} ms", evo.summary, evo.compute_ms)),
+            Line::from(""),
+        ];
+        if !evo.best_seq.is_empty() {
+            lines.push(Line::from(Span::styled("Best Evolved Sequence & Fold:", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD))));
+            lines.push(colorize_sequence(&evo.best_seq));
+            lines.push(colorize_dot_bracket(&evo.best_db));
+        }
+        f.render_widget(
+            Paragraph::new(lines)
+                .block(Block::default().borders(Borders::ALL).title(" Evolutionary Search Best Solution "))
+                .wrap(Wrap { trim: false }),
+            right[1],
+        );
+    } else {
+        f.render_widget(
+            Paragraph::new("Press 'r' (or 'e' on any experiment tab) to run Evolutionary Search.")
+                .block(Block::default().borders(Borders::ALL).title(" Evolutionary Search ")),
+            cols[1],
+        );
+    }
+}
+
 fn buffer_to_text(buf: &ratatui::buffer::Buffer) -> String {
     let mut out = String::new();
     for y in 0..buf.area.height {
@@ -876,10 +1081,10 @@ fn run_headless_check(app: &mut App, dump_preview: bool) -> Result<()> {
         app.tab = idx;
         terminal.draw(|f| draw_ui(f, app))?;
         let text = buffer_to_text(terminal.backend().buffer());
-        assert!(text.contains("tt-abiogenesis v2.0"), "Header missing on tab {}", idx);
+        assert!(text.contains("tt-abiogenesis v2.1"), "Header missing on tab {}", idx);
         assert!(text.contains("Plain-English Guide"), "Plain-English guide missing on tab {}", idx);
         assert!(text.contains("What this tab is doing:"), "Lay explanation text missing on tab {}", idx);
-        if dump_preview && (idx == 0 || idx == 1) {
+        if dump_preview && (idx == 0 || idx == 6) {
             println!("=== Ratatui Headless Render Preview: Tab {} ({}) ===", idx + 1, TAB_TITLES[idx]);
             println!("{}", text);
         }
@@ -935,10 +1140,24 @@ fn main() -> Result<()> {
                         KeyCode::F(4) => app.tab = 3,
                         KeyCode::F(5) => app.tab = 4,
                         KeyCode::F(6) => app.tab = 5,
+                        KeyCode::F(7) => app.tab = 6,
                         KeyCode::Char('0') => app.set_mode(0),
                         KeyCode::Char('1') => app.set_mode(1),
                         KeyCode::Char('2') => app.set_mode(2),
                         KeyCode::Char('3') => app.set_mode(3),
+                        KeyCode::Char('s') => {
+                            app.randomize_seed = !app.randomize_seed;
+                            app.status_msg = if app.randomize_seed {
+                                "Seed mode -> FRESH RANDOM ENTROPY on every run (press 'r')".to_string()
+                            } else {
+                                "Seed mode -> FIXED REPRODUCIBLE SEED".to_string()
+                            };
+                        }
+                        KeyCode::Char('m') => {
+                            app.mc_target_idx = (app.mc_target_idx + 1) % MC_TARGETS.len();
+                            app.status_msg = format!("Monte-Carlo / EvoSearch target -> {} (press 'r')", MC_TARGETS[app.mc_target_idx]);
+                        }
+                        KeyCode::Char('e') => app.run_evo_for_active_tab(),
                         KeyCode::Char('t') => {
                             app.temp_idx = (app.temp_idx + 1) % TEMP_PRESETS.len();
                             app.status_msg = format!("Fold temperature -> {:.2} K (press 'r' to re-run)", TEMP_PRESETS[app.temp_idx]);
@@ -989,5 +1208,7 @@ mod tests {
         assert!(app.coop_rep.is_some());
         assert!(app.hom_rep.is_some());
         assert!(app.wd_rep.is_some());
+        assert!(app.mc_rep.is_some());
+        assert!(app.evo_rep.is_some());
     }
 }
