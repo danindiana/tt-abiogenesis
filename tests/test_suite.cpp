@@ -375,6 +375,18 @@ void test_evo_search_randomization_and_monte_carlo() {
            "Monte-Carlo clamps degenerate trials=1 and guards NaN temperature");
     auto cr_nan = run_coop_vs_selfish_cpu(8, 8, 20, 0.08f, 0, std::numeric_limits<double>::quiet_NaN());
     expect(std::isfinite(cr_nan.coop_advantage_ratio), "CoopRace randomized noise guards NaN sigma");
+
+    // 5. DNA Saturation Throughput benchmark invariants & adversarial clamping
+    auto sat = run_dna_saturation_cpu(64, 1, true);
+    expect(sat.ramp.size() == 3 && sat.workloads.size() == 3 && !sat.devices.empty(),
+           "DNA Saturation reports 3 ramp points, 3 DNA workloads & device bars");
+    expect(sat.peak_mpairs_per_sec > 0.0 && sat.peak_gbp_pairs_per_sec > 0.0 &&
+           sat.peak_tflops > 0.0 && sat.peak_dna_fold_kseq_s > 0.0 &&
+           sat.saturation_ratio > 0.0 && sat.saturation_ratio <= 1.0 + 1e-9,
+           "DNA Saturation metrics (Mpairs/s, Gbp/s, TFLOPS, kSeq/s, ratio) are positive & finite");
+    auto sat_clamp = run_dna_saturation_cpu(0, 0, true);
+    expect(sat_clamp.dna_length == 32 && sat_clamp.burst_iters == 1 && sat_clamp.peak_mpairs_per_sec > 0.0,
+           "DNA Saturation clamps degenerate dna_length=0 and burst_iters=0 safely");
 }
 
 } // namespace

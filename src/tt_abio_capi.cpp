@@ -426,6 +426,59 @@ int32_t abio_run_monte_carlo_json(AbioEngineHandle* h, int32_t target, uint32_t 
     }
 }
 
+int32_t abio_run_dna_saturation_json(AbioEngineHandle* h, uint32_t dna_length, uint32_t burst_iters,
+                                     int32_t quick, char* out, uint32_t cap) {
+    if (!h) return -1;
+    try {
+        auto r = h->backend.run_dna_saturation(dna_length, burst_iters, quick != 0);
+        std::ostringstream os;
+        os << std::fixed << std::setprecision(4);
+        os << "{\"backend\":\"" << jesc(r.backend_name)
+           << "\",\"dna_len\":" << r.dna_length << ",\"iters\":" << r.burst_iters
+           << ",\"total_ms\":" << r.total_ms << ",\"peak_mpairs\":" << r.peak_mpairs_per_sec
+           << ",\"peak_gbp\":" << r.peak_gbp_pairs_per_sec << ",\"peak_tflops\":" << r.peak_tflops
+           << ",\"fold_kseq\":" << r.peak_dna_fold_kseq_s
+           << ",\"dual_eff\":" << r.dual_scaling_efficiency
+           << ",\"sat_ratio\":" << r.saturation_ratio
+           << ",\"power_w\":" << r.combined_power_w << ",\"mpairs_w\":" << r.mpairs_per_watt
+           << ",\"c0_temp\":" << r.card0_load_temp_c << ",\"c0_power\":" << r.card0_load_power_w
+           << ",\"c0_clk\":" << r.card0_load_aiclk_mhz
+           << ",\"c1_temp\":" << r.card1_load_temp_c << ",\"c1_power\":" << r.card1_load_power_w
+           << ",\"c1_clk\":" << r.card1_load_aiclk_mhz << ",\"aer\":" << r.aer_errors
+           << ",\"ramp\":[";
+        for (size_t i = 0; i < r.ramp.size(); ++i) {
+            const auto& p = r.ramp[i];
+            if (i > 0) os << ",";
+            os << "{\"n\":" << p.batch_n << ",\"pairs\":" << p.dna_pairs
+               << ",\"ms\":" << p.compute_ms << ",\"mpairs\":" << p.mpairs_per_sec
+               << ",\"gbp\":" << p.gbp_pairs_per_sec << ",\"gflops\":" << p.gflops << "}";
+        }
+        os << "],\"workloads\":[";
+        for (size_t i = 0; i < r.workloads.size(); ++i) {
+            const auto& w = r.workloads[i];
+            if (i > 0) os << ",";
+            os << "{\"name\":\"" << jesc(w.workload) << "\",\"unit\":\"" << jesc(w.unit_label)
+               << "\",\"n\":" << w.batch_n << ",\"rate\":" << w.primary_rate
+               << ",\"gbp\":" << w.gbp_per_sec << ",\"gflops\":" << w.gflops
+               << ",\"ms\":" << w.latency_ms << ",\"per_w\":" << w.rate_per_watt << "}";
+        }
+        os << "],\"devices\":[";
+        for (size_t i = 0; i < r.devices.size(); ++i) {
+            const auto& d = r.devices[i];
+            if (i > 0) os << ",";
+            os << "{\"dev\":\"" << jesc(d.device_label) << "\",\"cores\":" << d.cores
+               << ",\"mpairs\":" << d.peak_mpairs_s << ",\"gbp\":" << d.peak_gbp_s
+               << ",\"gflops\":" << d.peak_gflops << ",\"power\":" << d.power_w
+               << ",\"temp\":" << d.temp_c << ",\"clk\":" << d.aiclk_mhz
+               << ",\"speedup\":" << d.speedup_vs_cpu << "}";
+        }
+        os << "]}";
+        return write_buf(os.str(), out, cap);
+    } catch (const std::exception& e) {
+        return write_buf(std::string("{\"error\":\"") + jesc(e.what()) + "\"}", out, cap);
+    }
+}
+
 int32_t abio_bench_kernels_json(AbioEngineHandle* h, uint32_t rows, uint32_t cols,
                                 char* out, uint32_t cap) {
     if (!h) return -1;

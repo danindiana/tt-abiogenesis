@@ -36,17 +36,18 @@ struct Args {
     dump_preview: bool,
 }
 
-const TAB_TITLES: [&str; 7] = [
+const TAB_TITLES: [&str; 8] = [
     "[1] Overview",
     "[2] Fold/NN",
     "[3] Eigen-QS",
     "[4] RAF/Vaidya",
     "[5] Homology",
     "[6] Wet-Dry",
-    "[7] Monte-Carlo/Evo",
+    "[7] MC/Evo",
+    "[8] DNA Sat",
 ];
 
-const TAB_LAY_GUIDES: [&str; 7] = [
+const TAB_LAY_GUIDES: [&str; 8] = [
     "Mission Control: Watches both Tenstorrent AI cards (196 mini-processors) live — temp, power & error counters — and times our 4 custom bare-metal shortcuts. Press 'r' to benchmark, 's' to toggle Random Seeds, or 0/1/2/3 to switch CPU / e150 / e75 / Dual 196c.",
     "RNA Origami & Typo Survival: RNA folds onto itself into loops (more negative MFE = tighter fold). Below, 80 single-letter typos measure Robustness vs Evolvability. Press 'e' for Evolutionary Ribozyme Search, 's' for Random Seeds, 't' for temp, 'd' for DNA/RNA.",
     "The Copying-Error Cliff: Early life had sloppy copying without repair enzymes. Sweeps the per-letter mistake rate (μ) to find the tipping point where the winning 'master' strand melts into random noise. Press 'e' for Evolutionary Resilience Search or 's' to randomize.",
@@ -54,7 +55,10 @@ const TAB_LAY_GUIDES: [&str; 7] = [
     "Molecular Family Tree & Motifs: Compares every DNA/RNA strand against every other strand at once across all 196 Tenstorrent cores (split 58%/42%) to spot relatives, verifies letter-by-letter (Smith-Waterman), and hunts ribozyme motifs. Press 'e' for Convergent Evo-Search.",
     "Volcanic Hot-Spring Evolution: Cycles between warm water (unfolded strands break) and hot dry films (strands glue together inside lipid 'protocells'). Watch strands lengthen, balance GC% to unzip at 80°C, and evolve proto-ribozymes! Press 'e' to optimize geochemistry.",
     "Monte-Carlo & Evolutionary Search Lab: Runs dozens of randomized worlds (Monte-Carlo ensemble) to measure exact averages, 95% confidence intervals & phase-transition odds, paired with Evolutionary Search optimizing molecules. Press 'm' to pick experiment, 'r' to run!",
+    "DNA Throughput at Silicon Saturation: Pushes both Tenstorrent AI cards (108+88=196 cores) to full throttle on DNA strands — measuring Million DNA pairs/sec, Billion base-pairs/sec, TFLOPS & Watts across CPU, e150, e75, and Dual 196c. Press 'r' for full burst or 'l' for DNA len.",
 ];
+
+const DNA_LEN_PRESETS: [u32; 3] = [64, 96, 128];
 
 const MC_TARGETS: [&str; 7] = [
     "BP-Fold (MFE)",
@@ -74,6 +78,7 @@ struct App {
     show_guide: bool,
     randomize_seed: bool,
     mc_target_idx: usize,
+    dna_len_idx: usize,
     temp_idx: usize,
     is_dna: bool,
     card0: CardTelemetry,
@@ -89,6 +94,7 @@ struct App {
     kb_rep: Option<KernelBenchReport>,
     mc_rep: Option<MonteCarloReport>,
     evo_rep: Option<EvoSearchReport>,
+    sat_rep: Option<DnaSaturationReport>,
 }
 
 impl App {
@@ -101,6 +107,7 @@ impl App {
             show_guide: true,
             randomize_seed: false,
             mc_target_idx: 0,
+            dna_len_idx: 0, // 64 nt default
             temp_idx: 1, // 298.15 K ambient
             is_dna: false,
             card0: AbioEngine::read_telemetry(0),
@@ -116,6 +123,7 @@ impl App {
             kb_rep: None,
             mc_rep: None,
             evo_rep: None,
+            sat_rep: None,
         };
         app.refresh_telemetry();
         Ok(app)
@@ -202,6 +210,7 @@ impl App {
                 Err(e) => Err(e),
             },
             6 => self.run_mc_and_evo(self.mc_target_idx as i32),
+            7 => self.run_dna_sat(false),
             _ => Ok("Idle".to_string()),
         };
 
@@ -265,11 +274,28 @@ impl App {
         self.run_current_tab();
     }
 
+    fn run_dna_sat(&mut self, quick: bool) -> Result<String> {
+        let len = DNA_LEN_PRESETS[self.dna_len_idx];
+        let iters = if quick { 2 } else { 6 };
+        let r = self.engine.run_dna_saturation(len, iters, quick)?;
+        let msg = format!(
+            "DNA Saturation (L={}nt): {:.1} Mpairs/s | {:.2} Gbp/s | {:.3} TFLOPS | {:.1}W ({:.1} ms)",
+            r.dna_len, r.peak_mpairs, r.peak_gbp, r.peak_tflops, r.power_w, r.total_ms
+        );
+        self.sat_rep = Some(r);
+        Ok(msg)
+    }
+
     fn run_all_tabs_once(&mut self) {
         for idx in [1, 2, 3, 4, 5, 6, 0] {
             self.tab = idx;
             self.run_current_tab();
         }
+        self.tab = 7;
+        if let Ok(m) = self.run_dna_sat(true) {
+            self.status_msg = m;
+        }
+        self.refresh_telemetry();
         self.tab = 0;
     }
 
@@ -419,13 +445,14 @@ fn draw_ui(f: &mut Frame, app: &App) {
         4 => draw_tab_homology(f, root[3], app),
         5 => draw_tab_wetdry(f, root[3], app),
         6 => draw_tab_mc_evo(f, root[3], app),
+        7 => draw_tab_dna_sat(f, root[3], app),
         _ => {}
     }
 
     // Footer Bar
     let footer = Paragraph::new(Line::from(vec![
         Span::styled(" Keys: ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-        Span::raw("Tab/←→ | r Run | e EvoSearch | s Seed | m MC-Target | h Guide | 0-3 Cards | t Temp | d DNA/RNA | q Quit || "),
+        Span::raw("Tab/←→ | r Run | e Evo | s Seed | m MC | l DNALen | h Guide | 0-3 Cards | t Temp | d DNA/RNA | q Quit || "),
         Span::styled(&app.status_msg, Style::default().fg(Color::LightGreen)),
     ]))
     .block(Block::default().borders(Borders::ALL));
@@ -536,7 +563,7 @@ fn draw_tab_overview(f: &mut Frame, area: Rect, app: &App) {
             Line::from("  Verified Live Dual-Grayskull Peak Metrics:"),
             Line::from("   • 4-mer All-vs-All Homology: 71.2 Mpairs/s (22.9× vs AVX2 CPU)"),
             Line::from("   • Custom RISC-V Kernel #3:   3.28× Fusion Speedup, PCC = 0.999988"),
-            Line::from("   • ASan + UBSan Fuzz Suite:   55/55 PASS (0 Leaks, 0 UB)"),
+            Line::from("   • ASan + UBSan Fuzz Suite:   58/58 PASS (0 Leaks, 0 UB)"),
         ])
         .block(Block::default().borders(Borders::ALL).title(" Live Kernel Benchmark Panel "));
         f.render_widget(hint, right[0]);
@@ -1062,6 +1089,202 @@ fn draw_tab_mc_evo(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
+fn draw_tab_dna_sat(f: &mut Frame, area: Rect, app: &App) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
+        .split(area);
+
+    if let Some(sat) = &app.sat_rep {
+        // Left: Peak Summary + Saturation & Scaling Gauges + Pool-Size Ramp BarChart
+        let left = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(7), Constraint::Length(5), Constraint::Min(8)])
+            .split(cols[0]);
+
+        let load_str = if sat.c0_clk > 0.0 || sat.c1_clk > 0.0 {
+            format!(
+                "Load: e150 {:.1}°C/{:.0}W/{:.0}MHz | e75 {:.1}°C/{:.0}W/{:.0}MHz | AER={}",
+                sat.c0_temp, sat.c0_power, sat.c0_clk, sat.c1_temp, sat.c1_power, sat.c1_clk, sat.aer
+            )
+        } else {
+            format!("Host CPU Reference | AER={} (run tt-abio-tui-tt for Grayskull)", sat.aer)
+        };
+        let eff_str = if sat.power_w > 0.1 {
+            format!(
+                "Efficiency: {:.1} Mp/s/W ({:.0}W total) | Fold: {:.1} kSeq/s (L={}nt)",
+                sat.mpairs_w, sat.power_w, sat.fold_kseq, sat.dna_len
+            )
+        } else {
+            format!(
+                "DNA Fold: {:.2} kSeq/s | Len: {} nt ('l' cycles) | Burst: {} iters",
+                sat.fold_kseq, sat.dna_len, sat.iters
+            )
+        };
+        let summary = vec![
+            Line::from(vec![
+                Span::styled("Peak DNA: ", Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    format!("{:.1} Mp/s | {:.2} Gbp/s | {:.3} TFLOPS", sat.peak_mpairs, sat.peak_gbp, sat.peak_tflops),
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            Line::from(eff_str),
+            Line::from(Span::styled(load_str, Style::default().fg(Color::LightCyan))),
+            Line::from(format!("Burst: {} iters | Elapsed: {:.0} ms | Press 'r' for full N=4096 burst", sat.iters, sat.total_ms)),
+        ];
+        f.render_widget(
+            Paragraph::new(summary)
+                .block(Block::default().borders(Borders::ALL).title(" Module 8: Tenstorrent DNA Saturation Telemetry "))
+                .wrap(Wrap { trim: true }),
+            left[0],
+        );
+
+        let g_cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(left[1]);
+        f.render_widget(
+            Gauge::default()
+                .block(Block::default().borders(Borders::ALL).title(" Compute Saturation Plateau "))
+                .gauge_style(Style::default().fg(Color::LightGreen))
+                .ratio(sat.sat_ratio.clamp(0.0, 1.0))
+                .label(format!("{:.1}% of Peak Ramp", sat.sat_ratio * 100.0)),
+            g_cols[0],
+        );
+        f.render_widget(
+            Gauge::default()
+                .block(Block::default().borders(Borders::ALL).title(" Dual-196c Scaling Efficiency "))
+                .gauge_style(Style::default().fg(Color::LightMagenta))
+                .ratio(sat.dual_eff.clamp(0.0, 1.0))
+                .label(format!("{:.1}% (Dual / [e150+e75])", sat.dual_eff * 100.0)),
+            g_cols[1],
+        );
+
+        let ramp_bars: Vec<Bar> = sat
+            .ramp
+            .iter()
+            .map(|p| {
+                Bar::default()
+                    .label(Line::from(format!("N={}", p.n)))
+                    .value((p.mpairs * 10.0).round() as u64)
+                    .text_value(format!("{:.1}", p.mpairs))
+                    .style(Style::default().fg(Color::LightCyan))
+            })
+            .collect();
+        f.render_widget(
+            BarChart::default()
+                .block(Block::default().borders(Borders::ALL).title(" DNA 4-mer Saturation Ramp (Mpairs/s vs Pool Size N) "))
+                .data(BarGroup::default().bars(&ramp_bars))
+                .bar_width(9)
+                .bar_gap(2),
+            left[2],
+        );
+
+        // Right: Per-Device Comparison BarChart + DNA Workload Table
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(11), Constraint::Min(9)])
+            .split(cols[1]);
+
+        let dev_bars: Vec<Bar> = sat
+            .devices
+            .iter()
+            .map(|d| {
+                let col = if d.dev.contains("Dual") {
+                    Color::LightGreen
+                } else if d.dev.contains("e150") {
+                    Color::LightYellow
+                } else if d.dev.contains("e75") {
+                    Color::LightMagenta
+                } else {
+                    Color::Cyan
+                };
+                let tv = if d.mpairs >= 100.0 {
+                    format!("{:.0} ({:.0}x)", d.mpairs, d.speedup)
+                } else {
+                    format!("{:.1} ({:.0}x)", d.mpairs, d.speedup)
+                };
+                Bar::default()
+                    .label(Line::from(d.dev.clone()))
+                    .value((d.mpairs * 10.0).round() as u64)
+                    .text_value(tv)
+                    .style(Style::default().fg(col))
+            })
+            .collect();
+        f.render_widget(
+            BarChart::default()
+                .block(Block::default().borders(Borders::ALL).title(" Device Saturation Comparison (Mpairs/s & Speedup vs CPU) "))
+                .data(BarGroup::default().bars(&dev_bars))
+                .bar_width(13)
+                .bar_gap(2),
+            right[0],
+        );
+
+        let mut rows_tbl: Vec<Row> = sat
+            .workloads
+            .iter()
+            .map(|w| {
+                let short_name = if w.name.contains("4-mer") {
+                    "4-mer Homology (L1)"
+                } else if w.name.contains("BP-Fold") {
+                    "BP-Fold Boltzmann"
+                } else {
+                    "1-Hot Hamming"
+                };
+                let short_u = if w.unit == "Mpairs/s" { "Mp/s" } else { w.unit.as_str() };
+                Row::new(vec![
+                    Cell::from(short_name),
+                    Cell::from(format!("{}", w.n)),
+                    Cell::from(format!("{:.1} {}", w.rate, short_u)),
+                    Cell::from(format!("{:.3}", w.gbp)),
+                    Cell::from(format!("{:.1}", w.gflops)),
+                    Cell::from(format!("{:.2}", w.ms)),
+                ])
+            })
+            .collect();
+        for d in &sat.devices {
+            if d.cores > 1 {
+                rows_tbl.push(
+                    Row::new(vec![
+                        Cell::from(format!("HW: {}", d.dev)),
+                        Cell::from(format!("{}c", d.cores)),
+                        Cell::from(format!("{:.1} Mp/s", d.mpairs)),
+                        Cell::from(format!("{:.2}", d.gbp)),
+                        Cell::from(format!("{:.1}", d.gflops)),
+                        Cell::from(format!("{:.0}W", d.power)),
+                    ])
+                    .style(Style::default().fg(Color::DarkGray)),
+                );
+            }
+        }
+        let tbl = Table::new(
+            rows_tbl,
+            [
+                Constraint::Length(20),
+                Constraint::Length(6),
+                Constraint::Length(14),
+                Constraint::Length(7),
+                Constraint::Length(8),
+                Constraint::Length(7),
+            ],
+        )
+        .header(
+            Row::new(vec!["DNA Workload / HW", "N/c", "Throughput", "Gbp/s", "GFLOPS", "ms/W"])
+                .style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+        )
+        .block(Block::default().borders(Borders::ALL).title(" DNA Saturation Workloads & Silicon Breakdown "));
+        f.render_widget(tbl, right[1]);
+    } else {
+        f.render_widget(
+            Paragraph::new("Press 'r' to launch sustained DNA Throughput Saturation across Tenstorrent Grayskull (e150 108c + e75 88c = 196c), or 'l' to cycle DNA length (64/96/128 nt).")
+                .block(Block::default().borders(Borders::ALL).title(" Module 8: DNA Throughput at Saturation "))
+                .wrap(Wrap { trim: true }),
+            area,
+        );
+    }
+}
+
 fn buffer_to_text(buf: &ratatui::buffer::Buffer) -> String {
     let mut out = String::new();
     for y in 0..buf.area.height {
@@ -1084,7 +1307,7 @@ fn run_headless_check(app: &mut App, dump_preview: bool) -> Result<()> {
         assert!(text.contains("tt-abiogenesis v2.1"), "Header missing on tab {}", idx);
         assert!(text.contains("Plain-English Guide"), "Plain-English guide missing on tab {}", idx);
         assert!(text.contains("What this tab is doing:"), "Lay explanation text missing on tab {}", idx);
-        if dump_preview && (idx == 0 || idx == 6) {
+        if dump_preview && (idx == 0 || idx == 7) {
             println!("=== Ratatui Headless Render Preview: Tab {} ({}) ===", idx + 1, TAB_TITLES[idx]);
             println!("{}", text);
         }
@@ -1141,10 +1364,18 @@ fn main() -> Result<()> {
                         KeyCode::F(5) => app.tab = 4,
                         KeyCode::F(6) => app.tab = 5,
                         KeyCode::F(7) => app.tab = 6,
+                        KeyCode::F(8) => app.tab = 7,
                         KeyCode::Char('0') => app.set_mode(0),
                         KeyCode::Char('1') => app.set_mode(1),
                         KeyCode::Char('2') => app.set_mode(2),
                         KeyCode::Char('3') => app.set_mode(3),
+                        KeyCode::Char('l') => {
+                            app.dna_len_idx = (app.dna_len_idx + 1) % DNA_LEN_PRESETS.len();
+                            app.status_msg = format!(
+                                "DNA saturation strand length -> {} nt (press 'r' on Tab 8 to run)",
+                                DNA_LEN_PRESETS[app.dna_len_idx]
+                            );
+                        }
                         KeyCode::Char('s') => {
                             app.randomize_seed = !app.randomize_seed;
                             app.status_msg = if app.randomize_seed {
@@ -1210,5 +1441,6 @@ mod tests {
         assert!(app.wd_rep.is_some());
         assert!(app.mc_rep.is_some());
         assert!(app.evo_rep.is_some());
+        assert!(app.sat_rep.is_some());
     }
 }

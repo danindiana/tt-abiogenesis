@@ -2159,4 +2159,123 @@ inline MonteCarloReport run_monte_carlo_cpu(
                                  samples, phase_hits, bseed, "cpu_fp32", ms);
 }
 
+// ============================================================================
+// MODULE 8 (CPU): DNA Throughput Saturation Reference Benchmark
+// ============================================================================
+inline DnaSaturationReport run_dna_saturation_cpu(
+    uint32_t dna_length = 64,
+    uint32_t burst_iters = 2,
+    bool quick = false)
+{
+    auto t0_all = std::chrono::steady_clock::now();
+    dna_length  = std::clamp<uint32_t>(dna_length, 32, 128);
+    burst_iters = std::clamp<uint32_t>(burst_iters, 1, 16);
+
+    DnaSaturationReport rep;
+    rep.backend_name = "cpu_fp32";
+    rep.dna_length   = dna_length;
+    rep.burst_iters  = burst_iters;
+
+    std::vector<uint32_t> ramp_ns = quick
+        ? std::vector<uint32_t>{128, 256, 512}
+        : std::vector<uint32_t>{128, 256, 512, 1024};
+
+    const uint32_t D4 = 256; // 4-mer DNA spectrum
+    double best_mpairs = 0.0, best_gbp = 0.0, best_gflops = 0.0, best_lat = 0.0;
+    uint32_t best_n = 0;
+
+    for (uint32_t N : ramp_ns) {
+        auto pool = generate_prebiotic_pool(N, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 2026 + N);
+        uint32_t N_pad = 0, D_pad = 0;
+        auto X = encode_kmer_spectrum_matrix(pool, 4, N_pad, D_pad);
+        std::vector<float> S(static_cast<size_t>(N) * N, 0.0f);
+
+        auto t0 = std::chrono::steady_clock::now();
+        for (uint32_t it = 0; it < burst_iters; ++it) {
+            for (uint32_t i = 0; i < N; ++i) {
+                const float* xi = &X[static_cast<size_t>(i) * D_pad];
+                for (uint32_t j = i; j < N; ++j) {
+                    const float* xj = &X[static_cast<size_t>(j) * D_pad];
+                    float dot = 0.0f;
+                    for (uint32_t d = 0; d < D4; ++d) dot += xi[d] * xj[d];
+                    float f = std::max(0.0f, dot - 0.45f);
+                    S[static_cast<size_t>(i) * N + j] = f * f;
+                }
+            }
+        }
+        volatile float sink = S.empty() ? 0.0f : S[0];
+        (void)sink;
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / burst_iters;
+        double sec = std::max(ms * 1e-3, 1e-9);
+        uint64_t pairs = static_cast<uint64_t>(N) * (N - 1) / 2;
+        double mpairs = (static_cast<double>(pairs) / sec) / 1e6;
+        double gbp    = (static_cast<double>(pairs) * dna_length / sec) / 1e9;
+        double gflops = (2.0 * static_cast<double>(N) * N * D4 / sec) / 1e9;
+
+        rep.ramp.push_back({N, pairs, ms, mpairs, gbp, gflops});
+        if (mpairs > best_mpairs) {
+            best_mpairs = mpairs; best_gbp = gbp; best_gflops = gflops; best_lat = ms; best_n = N;
+        }
+    }
+
+    // Workload B: DNA Contact-Map + Boltzmann CPU rate
+    {
+        uint32_t B = quick ? 32 : 64;
+        auto pool = generate_prebiotic_pool(B, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 7771);
+        auto t0 = std::chrono::steady_clock::now();
+        double acc = 0.0;
+        for (const auto& s : pool) {
+            auto fr = fold_sequence_cpu(s, TEMP_AMBIENT_K);
+            acc += fr.mfe_kcal;
+        }
+        (void)acc;
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        double sec = std::max(ms * 1e-3, 1e-9);
+        double kseq = (static_cast<double>(B) / sec) / 1e3;
+        double gbp  = (static_cast<double>(B) * dna_length / sec) / 1e9;
+        double gfl  = (static_cast<double>(B) * 2.0 * dna_length * dna_length * 32.0 / sec) / 1e9;
+        rep.peak_dna_fold_kseq_s = kseq;
+        rep.workloads.push_back({"DNA 4-mer Homology (S=X·X^T + L1 Filter)", "Mpairs/s", best_n,
+                                 best_mpairs, best_gbp, best_gflops, best_lat, 0.0});
+        rep.workloads.push_back({"DNA BP-Fold Boltzmann (E·W_bp·E^T + Exp)", "kSeq/s", B,
+                                 kseq, gbp, gfl, ms, 0.0});
+    }
+
+    // Workload C: DNA 1-Hot Exact Hamming CPU rate
+    {
+        uint32_t N = quick ? 256 : 512;
+        auto pool = generate_prebiotic_pool(N, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 8881);
+        uint32_t N_pad = 0, D_pad = 0;
+        auto H = encode_batch_onehot_flat(pool, dna_length, N_pad, D_pad);
+        auto t0 = std::chrono::steady_clock::now();
+        double acc = 0.0;
+        for (uint32_t i = 0; i < N; ++i) {
+            const float* hi = &H[static_cast<size_t>(i) * D_pad];
+            for (uint32_t j = i + 1; j < N; ++j) {
+                const float* hj = &H[static_cast<size_t>(j) * D_pad];
+                float m = 0.0f;
+                for (uint32_t d = 0; d < 4 * dna_length; ++d) m += hi[d] * hj[d];
+                acc += m;
+            }
+        }
+        (void)acc;
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        double sec = std::max(ms * 1e-3, 1e-9);
+        uint64_t pairs = static_cast<uint64_t>(N) * (N - 1) / 2;
+        double mpairs = (static_cast<double>(pairs) / sec) / 1e6;
+        double gbp    = (static_cast<double>(pairs) * dna_length / sec) / 1e9;
+        double gfl    = (2.0 * static_cast<double>(N) * N * (4.0 * dna_length) / sec) / 1e9;
+        rep.workloads.push_back({"DNA 1-Hot Pairwise Hamming (D = L - S·S^T)", "Mpairs/s", N,
+                                 mpairs, gbp, gfl, ms, 0.0});
+    }
+
+    rep.peak_mpairs_per_sec    = best_mpairs;
+    rep.peak_gbp_pairs_per_sec = best_gbp;
+    rep.peak_tflops            = best_gflops / 1000.0;
+    rep.saturation_ratio       = (best_mpairs > 1e-9 && !rep.ramp.empty()) ? (rep.ramp.back().mpairs_per_sec / best_mpairs) : 0.0;
+    rep.devices.push_back({"CPU FP32", 1, best_mpairs, best_gbp, best_gflops, 0.0, 0.0, 0.0, 1.0});
+    rep.total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0_all).count();
+    return rep;
+}
+
 } // namespace abio

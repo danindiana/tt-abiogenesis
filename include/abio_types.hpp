@@ -419,6 +419,64 @@ struct MonteCarloReport {
     std::string backend_name = "cpu";
 };
 
+// Module 8 output: Tenstorrent Silicon DNA Throughput at Hardware Saturation
+struct DnaSatRampPoint {
+    uint32_t batch_n = 0;
+    uint64_t dna_pairs = 0;
+    double   compute_ms = 0.0;
+    double   mpairs_per_sec = 0.0;
+    double   gbp_pairs_per_sec = 0.0;
+    double   gflops = 0.0;
+};
+
+struct DnaSatWorkloadRow {
+    std::string workload;
+    std::string unit_label;
+    uint32_t    batch_n = 0;
+    double      primary_rate = 0.0;
+    double      gbp_per_sec = 0.0;
+    double      gflops = 0.0;
+    double      latency_ms = 0.0;
+    double      rate_per_watt = 0.0;
+};
+
+struct DnaSatDeviceBar {
+    std::string device_label;
+    uint32_t    cores = 0;
+    double      peak_mpairs_s = 0.0;
+    double      peak_gbp_s = 0.0;
+    double      peak_gflops = 0.0;
+    double      power_w = 0.0;
+    double      temp_c = 0.0;
+    double      aiclk_mhz = 0.0;
+    double      speedup_vs_cpu = 1.0;
+};
+
+struct DnaSaturationReport {
+    std::string backend_name = "cpu";
+    uint32_t    dna_length = 64;
+    uint32_t    burst_iters = 6;
+    double      total_ms = 0.0;
+    double      peak_mpairs_per_sec = 0.0;
+    double      peak_gbp_pairs_per_sec = 0.0;
+    double      peak_tflops = 0.0;
+    double      peak_dna_fold_kseq_s = 0.0;
+    double      dual_scaling_efficiency = 0.0;
+    double      saturation_ratio = 0.0;
+    double      combined_power_w = 0.0;
+    double      mpairs_per_watt = 0.0;
+    double      card0_load_temp_c = 0.0;
+    double      card0_load_power_w = 0.0;
+    double      card0_load_aiclk_mhz = 0.0;
+    double      card1_load_temp_c = 0.0;
+    double      card1_load_power_w = 0.0;
+    double      card1_load_aiclk_mhz = 0.0;
+    uint64_t    aer_errors = 0;
+    std::vector<DnaSatRampPoint>   ramp;
+    std::vector<DnaSatWorkloadRow> workloads;
+    std::vector<DnaSatDeviceBar>   devices;
+};
+
 // Module 4 output: Pairwise k-mer homology + Smith-Waterman local alignment
 struct HomologyHit {
     uint32_t    seq_a = 0;

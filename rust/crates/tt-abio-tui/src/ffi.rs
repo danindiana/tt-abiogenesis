@@ -72,6 +72,10 @@ extern "C" {
         h: *mut AbioEngineHandle, target: i32, trials: u32,
         seed: u64, temp_k: c_double, out: *mut c_char, cap: u32,
     ) -> i32;
+    fn abio_run_dna_saturation_json(
+        h: *mut AbioEngineHandle, dna_length: u32, burst_iters: u32,
+        quick: c_int, out: *mut c_char, cap: u32,
+    ) -> i32;
     fn abio_bench_kernels_json(
         h: *mut AbioEngineHandle, rows: u32, cols: u32, out: *mut c_char, cap: u32,
     ) -> i32;
@@ -277,6 +281,67 @@ pub struct MonteCarloReport {
 }
 
 #[derive(Clone, Debug, Deserialize, Default)]
+pub struct DnaSatRampPoint {
+    pub n: u32,
+    pub pairs: u64,
+    pub ms: f64,
+    pub mpairs: f64,
+    pub gbp: f64,
+    pub gflops: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Default)]
+pub struct DnaSatWorkloadRow {
+    pub name: String,
+    pub unit: String,
+    pub n: u32,
+    pub rate: f64,
+    pub gbp: f64,
+    pub gflops: f64,
+    pub ms: f64,
+    pub per_w: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Default)]
+pub struct DnaSatDeviceBar {
+    pub dev: String,
+    pub cores: u32,
+    pub mpairs: f64,
+    pub gbp: f64,
+    pub gflops: f64,
+    pub power: f64,
+    pub temp: f64,
+    pub clk: f64,
+    pub speedup: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Default)]
+pub struct DnaSaturationReport {
+    pub backend: String,
+    pub dna_len: u32,
+    pub iters: u32,
+    pub total_ms: f64,
+    pub peak_mpairs: f64,
+    pub peak_gbp: f64,
+    pub peak_tflops: f64,
+    pub fold_kseq: f64,
+    pub dual_eff: f64,
+    pub sat_ratio: f64,
+    pub power_w: f64,
+    pub mpairs_w: f64,
+    pub c0_temp: f64,
+    pub c0_power: f64,
+    pub c0_clk: f64,
+    pub c1_temp: f64,
+    pub c1_power: f64,
+    pub c1_clk: f64,
+    pub aer: u64,
+    pub ramp: Vec<DnaSatRampPoint>,
+    pub workloads: Vec<DnaSatWorkloadRow>,
+    pub devices: Vec<DnaSatDeviceBar>,
+}
+
+#[derive(Clone, Debug, Deserialize, Default)]
 pub struct KernelEntry {
     pub name: String,
     pub card: String,
@@ -432,6 +497,12 @@ impl AbioEngine {
     pub fn run_monte_carlo(&mut self, target: i32, trials: u32, seed: u64, temp_k: f64) -> Result<MonteCarloReport> {
         self.call_json(|p, b, c| unsafe {
             abio_run_monte_carlo_json(p, target, trials, seed, temp_k, b, c)
+        })
+    }
+
+    pub fn run_dna_saturation(&mut self, dna_len: u32, burst_iters: u32, quick: bool) -> Result<DnaSaturationReport> {
+        self.call_json(|p, b, c| unsafe {
+            abio_run_dna_saturation_json(p, dna_len, burst_iters, quick as c_int, b, c)
         })
     }
 

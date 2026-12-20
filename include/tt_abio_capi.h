@@ -62,6 +62,8 @@ int32_t abio_run_evo_search_json(AbioEngineHandle* h, int32_t target, uint32_t g
                                  uint64_t seed, double temp_k, int32_t is_dna, char* out, uint32_t cap);
 int32_t abio_run_monte_carlo_json(AbioEngineHandle* h, int32_t target, uint32_t trials,
                                   uint64_t seed, double temp_k, char* out, uint32_t cap);
+int32_t abio_run_dna_saturation_json(AbioEngineHandle* h, uint32_t dna_length, uint32_t burst_iters,
+                                     int32_t quick, char* out, uint32_t cap);
 int32_t abio_bench_kernels_json(AbioEngineHandle* h, uint32_t rows, uint32_t cols,
                                 char* out, uint32_t cap);
 

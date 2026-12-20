@@ -1,0 +1,39 @@
+{
+  "backend": "Grayskull dev0 (12x9=108c) + Grayskull dev1 (11x8=88c) [DUAL-CARD 196-CORE 58/42]",
+  "dna_length": 64,
+  "burst_iters": 8,
+  "total_ms": 5334.7137,
+  "peak_mpairs_per_sec": 8597.2730,
+  "peak_gbp_pairs_per_sec": 550.2255,
+  "peak_tflops": 8.8079,
+  "peak_dna_fold_kseq_s": 45.5365,
+  "dual_scaling_efficiency": 0.8635,
+  "saturation_ratio": 1.0000,
+  "combined_power_w": 72.0000,
+  "mpairs_per_watt": 119.4066,
+  "card0_load_temp_c": 30.3360,
+  "card0_load_power_w": 45.0000,
+  "card0_load_aiclk_mhz": 1202.0000,
+  "card1_load_temp_c": 39.1680,
+  "card1_load_power_w": 27.0000,
+  "card1_load_aiclk_mhz": 1000.0000,
+  "aer_errors": 0,
+  "ramp": [
+    {"n": 256, "pairs": 32640, "ms": 0.1103, "mpairs_s": 296.0222, "gbp_s": 18.9454, "gflops": 304.3155},
+    {"n": 512, "pairs": 130816, "ms": 0.1111, "mpairs_s": 1176.9334, "gbp_s": 75.3237, "gflops": 1207.5383},
+    {"n": 1024, "pairs": 523776, "ms": 0.1728, "mpairs_s": 3030.2431, "gbp_s": 193.9356, "gflops": 3106.0021},
+    {"n": 2048, "pairs": 2096128, "ms": 0.5905, "mpairs_s": 3549.8239, "gbp_s": 227.1887, "gflops": 3636.7955},
+    {"n": 4096, "pairs": 8386560, "ms": 2.1909, "mpairs_s": 3827.9341, "gbp_s": 244.9878, "gflops": 3920.7617}
+  ],
+  "workloads": [
+    {"workload": "DNA 4-mer Homology (S=X·X^T + L1 Filter)", "unit": "Mpairs/s", "n": 4096, "rate": 3827.9341, "gbp_s": 244.9878, "gflops": 3920.7617, "ms": 2.1909, "per_watt": 53.1658},
+    {"workload": "DNA BP-Fold Boltzmann (E·W_bp·E^T + Exp)", "unit": "kSeq/s", "n": 192, "rate": 45.5365, "gbp_s": 0.0029, "gflops": 17.9057, "ms": 4.2164, "per_watt": 0.6325},
+    {"workload": "DNA 1-Hot Pairwise Hamming (D = L - S·S^T)", "unit": "Mpairs/s", "n": 2048, "rate": 8597.2730, "gbp_s": 550.2255, "gflops": 8807.9083, "ms": 0.2438, "per_watt": 119.4066}
+  ],
+  "devices": [
+    {"device": "CPU FP32", "cores": 1, "mpairs_s": 6.0791, "gbp_s": 0.3891, "gflops": 6.2494, "power_w": 0.0000, "temp_c": 0.0000, "aiclk_mhz": 0.0000, "speedup": 1.0000},
+    {"device": "e150 (108c)", "cores": 108, "mpairs_s": 2204.6491, "gbp_s": 141.0975, "gflops": 2258.6635, "power_w": 45.0000, "temp_c": 30.2080, "aiclk_mhz": 1202.0000, "speedup": 362.6607},
+    {"device": "e75 (88c)", "cores": 88, "mpairs_s": 1906.1926, "gbp_s": 121.9963, "gflops": 1952.8948, "power_w": 27.0000, "temp_c": 38.7840, "aiclk_mhz": 1000.0000, "speedup": 313.5651},
+    {"device": "Dual 196c", "cores": 196, "mpairs_s": 3827.9341, "gbp_s": 244.9878, "gflops": 3920.7617, "power_w": 72.0000, "temp_c": 38.7840, "aiclk_mhz": 1202.0000, "speedup": 629.6880}
+  ]
+}

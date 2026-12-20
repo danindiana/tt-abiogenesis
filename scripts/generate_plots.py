@@ -401,6 +401,57 @@ def plot_07_monte_carlo_and_evo_search():
     plt.close(fig)
 
 
+# ============================================================================
+# Plot 8: Dual-Grayskull 196-Core DNA Throughput at Hardware Saturation
+# ============================================================================
+def plot_08_dna_saturation():
+    with open(os.path.join(DATA_DIR, "dna_saturation.json")) as f:
+        sat = json.load(f)
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16.0, 6.0), dpi=180)
+    fig.patch.set_facecolor(BG)
+    fig.suptitle(
+        f"Module 8: Dual Tenstorrent Grayskull DNA Throughput at Saturation — Peak {sat['peak_mpairs_per_sec']:.0f} Mpairs/s ({sat['peak_tflops']:.2f} TFLOPS, {sat['combined_power_w']:.0f}W, AER={sat['aer_errors']})",
+        color=TEXT, fontsize=13.5, fontweight="bold", y=0.98)
+
+    # Left: Saturation ramp curve (N = 256 -> 4096)
+    ramp = sat["ramp"]
+    ns   = [r["n"] for r in ramp]
+    mps  = [r["mpairs_s"] for r in ramp]
+    gbps = [r["gbp_s"] for r in ramp]
+    ax1.plot(ns, mps, "o-", color=GREEN, linewidth=2.8, markersize=7.5, label="DNA 4-mer Homology + L1 Filter (Mpairs/s)")
+    ax1.fill_between(ns, mps, 0, color=GREEN, alpha=0.14)
+    ax1_r = ax1.twinx()
+    ax1_r.plot(ns, gbps, "s--", color=CYAN, linewidth=2.2, markersize=6, label="Base-Pair Throughput (Gbp-pairs/s)")
+    ax1_r.set_ylabel("Billion DNA Base-Pair Comps / sec (Gbp/s)", color=CYAN, fontsize=10)
+    ax1_r.tick_params(colors=CYAN, labelsize=9.5)
+    ax1_r.spines["right"].set_color(CYAN)
+    ax1_r.spines["top"].set_color(BORDER)
+    style_ax(ax1, "Dual-Grayskull 196c DNA Saturation Ramp (L=64 nt, 8-Iter Burst)",
+             "DNA Pool Size N (N×N Pairs)", "Throughput (Million DNA Pairs / sec)")
+    ax1.set_xticks(ns)
+    l1, lb1 = ax1.get_legend_handles_labels()
+    l2, lb2 = ax1_r.get_legend_handles_labels()
+    ax1.legend(l1 + l2, lb1 + lb2, facecolor=BG, edgecolor=BORDER, labelcolor=TEXT, fontsize=8.5, loc="lower right")
+
+    # Right: Device & Workload Comparison
+    devs = sat["devices"]
+    labels = [d["device"] for d in devs] + ["Dual 196c\n(1-Hot Hamming)"]
+    vals   = [d["mpairs_s"] for d in devs] + [sat["peak_mpairs_per_sec"]]
+    cols   = [MUTED, ORANGE, PURPLE, GREEN, TEAL]
+    bars = ax2.bar(labels, vals, color=cols[:len(labels)], width=0.58)
+    style_ax(ax2, f"Silicon Saturation Comparison (Dual Eff={sat['dual_scaling_efficiency']*100:.1f}%, {sat['mpairs_per_watt']:.1f} Mp/s/W)",
+             "Device / DNA Kernel at Saturation", "Throughput (Million DNA Pairs / sec)")
+    ax2.set_ylim(0, max(vals) * 1.18)
+    for b, v in zip(bars, vals):
+        ax2.text(b.get_x() + b.get_width() / 2, v + max(vals) * 0.02, f"{v:,.0f}\nMp/s",
+                 color=TEXT, ha="center", va="bottom", fontweight="bold", fontsize=8.5)
+
+    plt.tight_layout(rect=[0, 0, 1, 0.92])
+    plt.savefig(os.path.join(PLOT_DIR, "08_dna_silicon_saturation.png"), facecolor=BG, dpi=180)
+    plt.close(fig)
+
+
 if __name__ == "__main__":
     plot_01_kernel_fusion()
     plot_02_homology_scaling()
@@ -409,4 +460,5 @@ if __name__ == "__main__":
     plot_05_wetdry_and_folding()
     plot_06_vaidya_and_neutral_net()
     plot_07_monte_carlo_and_evo_search()
-    print("Generated 7 empirical scientific & benchmark plots in plots/ successfully.")
+    plot_08_dna_saturation()
+    print("Generated 8 empirical scientific & benchmark plots in plots/ successfully.")

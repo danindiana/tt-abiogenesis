@@ -266,6 +266,14 @@ public:
         return r;
     }
 
+    DnaSaturationReport run_dna_saturation(
+        uint32_t dna_length = 64,
+        uint32_t burst_iters = 4,
+        bool quick = false)
+    {
+        return run_dna_saturation_cpu(dna_length, std::min<uint32_t>(burst_iters, 2), quick);
+    }
+
     std::vector<KernelBenchResult> benchmark_custom_kernels(uint32_t = 512, uint32_t = 512) { return {}; }
 };
 
@@ -2167,6 +2175,490 @@ public:
         if (card0_.dev) bench_card(card0_, "Grayskull e150 (dev" + std::to_string(card0_.dev_id) + ")");
         if (dual_card_ && card1_.dev) bench_card(card1_, "Grayskull e75 (dev" + std::to_string(card1_.dev_id) + ")");
         return results;
+    }
+
+    // ========================================================================
+    // MODULE 8 (SILICON): Tenstorrent DNA Throughput at Hardware Saturation
+    // Drives single-card (e150 / e75) and Dual-Grayskull 196-core 58/42 pipelines
+    // to sustained compute saturation across 3 real DNA workloads + ramp curve.
+    // ========================================================================
+    DnaSaturationReport run_dna_saturation(
+        uint32_t dna_length = 64,
+        uint32_t burst_iters = 6,
+        bool quick = false)
+    {
+        auto t0_all = Clock::now();
+        dna_length  = std::clamp<uint32_t>(dna_length, 32, 128);
+        burst_iters = std::clamp<uint32_t>(burst_iters, 1, 16);
+
+        if (!ready_ || active_mode_ == CardSelectMode::CpuOnly) {
+            return run_dna_saturation_cpu(dna_length, std::min<uint32_t>(burst_iters, 2), quick);
+        }
+
+        using namespace tt::tt_metal;
+        DnaSaturationReport rep;
+        rep.backend_name = describe();
+        rep.dna_length   = dna_length;
+        rep.burst_iters  = burst_iters;
+
+        const uint32_t D4 = 256;
+        const float tau = 0.45f;
+
+        // Track peak observed live load telemetry during silicon bursts
+        double c0_max_p = 0.0, c0_max_t = 0.0, c0_max_clk = 0.0;
+        double c1_max_p = 0.0, c1_max_t = 0.0, c1_max_clk = 0.0;
+        uint64_t aer_max = 0;
+        auto sample_load_tel = [&]() {
+            if (card0_.dev) {
+                auto t = read_tt_card_telemetry(card0_.dev_id);
+                if (t.present) {
+                    c0_max_p   = std::max(c0_max_p,   t.power_w);
+                    c0_max_t   = std::max(c0_max_t,   t.temp_c);
+                    c0_max_clk = std::max(c0_max_clk, t.aiclk_mhz);
+                    aer_max    = std::max(aer_max,    t.aer_total);
+                }
+            }
+            if (card1_.dev) {
+                auto t = read_tt_card_telemetry(card1_.dev_id);
+                if (t.present) {
+                    c1_max_p   = std::max(c1_max_p,   t.power_w);
+                    c1_max_t   = std::max(c1_max_t,   t.temp_c);
+                    c1_max_clk = std::max(c1_max_clk, t.aiclk_mhz);
+                    aer_max    = std::max(aer_max,    t.aer_total);
+                }
+            }
+        };
+
+        // Helper: measure sustained single-card 4-mer DNA Homology + Kernel #4 saturation
+        auto bench_single_card_4mer = [&](CardContext& ctx, const std::vector<float>& X_h,
+                                          const std::vector<float>& XT_h, uint32_t N_pad,
+                                          uint32_t iters) -> double {
+            Tensor d_X  = upload_tile_f32(ctx.dev, X_h,  N_pad, D4);
+            Tensor d_XT = upload_tile_f32(ctx.dev, XT_h, D4, N_pad);
+            Tensor d_F  = alloc_zeros_tile(ctx.dev, N_pad, N_pad);
+            // Warmup 1 pass
+            {
+                Tensor d_S = matmul_bf16(d_X, d_XT);
+                enqueue_homology_filter(ctx, d_S, d_F, N_pad, N_pad, tau);
+                Finish(ctx.dev->command_queue());
+                d_S.deallocate(true);
+            }
+            // Sustained pipelined burst (waves of up to 4 in-flight dispatches)
+            auto ts = Clock::now();
+            uint32_t rem = iters;
+            while (rem > 0) {
+                uint32_t w = std::min<uint32_t>(rem, 4);
+                std::vector<Tensor> inflight;
+                inflight.reserve(w);
+                for (uint32_t k = 0; k < w; ++k) {
+                    inflight.push_back(matmul_bf16(d_X, d_XT));
+                    enqueue_homology_filter(ctx, inflight.back(), d_F, N_pad, N_pad, tau);
+                }
+                sample_load_tel();
+                Finish(ctx.dev->command_queue());
+                for (auto& t : inflight) t.deallocate(true);
+                rem -= w;
+            }
+            double per_iter_ms = ms_since(ts) / static_cast<double>(iters);
+            sample_load_tel();
+            d_X.deallocate(true); d_XT.deallocate(true); d_F.deallocate(true);
+            return per_iter_ms;
+        };
+
+        // Helper: measure sustained Dual-Grayskull 196-core 58/42 4-mer DNA Homology + Kernel #4 saturation
+        auto bench_dual_4mer = [&](const std::vector<float>& X_h, const std::vector<float>& XT_h,
+                                   uint32_t N_pad, uint32_t iters) -> double {
+            uint32_t rows0 = align32(static_cast<uint32_t>(std::round(N_pad * 0.58)));
+            rows0 = std::clamp<uint32_t>(rows0, TILE_SZ, N_pad - TILE_SZ);
+            uint32_t rows1 = N_pad - rows0;
+
+            std::vector<float> X0_h(X_h.begin(), X_h.begin() + static_cast<size_t>(rows0) * D4);
+            std::vector<float> X1_h(X_h.begin() + static_cast<size_t>(rows0) * D4, X_h.end());
+
+            Tensor d_X1  = upload_tile_f32(card1_.dev, X1_h, rows1, D4);
+            Tensor d_XT1 = upload_tile_f32(card1_.dev, XT_h, D4, N_pad);
+            Tensor d_F1  = alloc_zeros_tile(card1_.dev, rows1, N_pad);
+
+            Tensor d_X0  = upload_tile_f32(card0_.dev, X0_h, rows0, D4);
+            Tensor d_XT0 = upload_tile_f32(card0_.dev, XT_h, D4, N_pad);
+            Tensor d_F0  = alloc_zeros_tile(card0_.dev, rows0, N_pad);
+
+            // Warmup both cards concurrently (e75 FIRST, then e150)
+            {
+                Tensor d_S1 = matmul_bf16(d_X1, d_XT1);
+                enqueue_homology_filter(card1_, d_S1, d_F1, rows1, N_pad, tau);
+                Tensor d_S0 = matmul_bf16(d_X0, d_XT0);
+                enqueue_homology_filter(card0_, d_S0, d_F0, rows0, N_pad, tau);
+                Finish(card0_.dev->command_queue());
+                Finish(card1_.dev->command_queue());
+                d_S0.deallocate(true); d_S1.deallocate(true);
+            }
+
+            // Sustained lockstep dual-CQ saturation burst (no host bubble between wave dispatches)
+            auto ts = Clock::now();
+            uint32_t rem = iters;
+            while (rem > 0) {
+                uint32_t w = std::min<uint32_t>(rem, 4);
+                std::vector<Tensor> inf0, inf1;
+                inf0.reserve(w); inf1.reserve(w);
+                for (uint32_t k = 0; k < w; ++k) {
+                    inf1.push_back(matmul_bf16(d_X1, d_XT1));
+                    enqueue_homology_filter(card1_, inf1.back(), d_F1, rows1, N_pad, tau);
+                    inf0.push_back(matmul_bf16(d_X0, d_XT0));
+                    enqueue_homology_filter(card0_, inf0.back(), d_F0, rows0, N_pad, tau);
+                }
+                sample_load_tel();
+                Finish(card0_.dev->command_queue());
+                Finish(card1_.dev->command_queue());
+                for (auto& t : inf0) t.deallocate(true);
+                for (auto& t : inf1) t.deallocate(true);
+                rem -= w;
+            }
+            double per_iter_ms = ms_since(ts) / static_cast<double>(iters);
+            sample_load_tel();
+            d_X0.deallocate(true); d_XT0.deallocate(true); d_F0.deallocate(true);
+            d_X1.deallocate(true); d_XT1.deallocate(true); d_F1.deallocate(true);
+            return per_iter_ms;
+        };
+
+        // 1. Saturation Ramp across DNA pool sizes N
+        std::vector<uint32_t> ramp_ns = quick
+            ? std::vector<uint32_t>{256, 512, 1024}
+            : std::vector<uint32_t>{256, 512, 1024, 2048, 4096};
+
+        const uint32_t N_comp = quick ? 1024 : 2048; // common batch for per-card scaling efficiency
+        std::vector<float> X_comp, XT_comp;
+        uint32_t N_comp_pad = 0;
+
+        double best_mpairs = 0.0, best_gbp = 0.0, best_gflops = 0.0, best_lat = 0.0;
+        uint32_t best_n = 0;
+        double dual_at_comp_mpairs = 0.0, dual_at_comp_gbp = 0.0, dual_at_comp_gflops = 0.0;
+
+        for (uint32_t N : ramp_ns) {
+            auto dna_pool = generate_prebiotic_pool(N, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 2026 + N);
+            uint32_t N_pad = 0, D_pad = 0;
+            auto X_h  = encode_kmer_spectrum_matrix(dna_pool, 4, N_pad, D_pad);
+            auto XT_h = transpose_f32(X_h, N_pad, D4);
+
+            double ms = 0.0;
+            if (use_dual_now() && N_pad >= 2 * TILE_SZ) {
+                ms = bench_dual_4mer(X_h, XT_h, N_pad, burst_iters);
+            } else {
+                ms = bench_single_card_4mer(*primary_active_card(), X_h, XT_h, N_pad, burst_iters);
+            }
+
+            double sec = std::max(ms * 1e-3, 1e-9);
+            uint64_t pairs = static_cast<uint64_t>(N) * (N - 1) / 2;
+            double mpairs = (static_cast<double>(pairs) / sec) / 1e6;
+            double gbp    = (static_cast<double>(pairs) * dna_length / sec) / 1e9;
+            double gflops = (2.0 * static_cast<double>(N_pad) * N_pad * D4 / sec) / 1e9;
+
+            rep.ramp.push_back({N, pairs, ms, mpairs, gbp, gflops});
+            if (mpairs > best_mpairs) {
+                best_mpairs = mpairs; best_gbp = gbp; best_gflops = gflops; best_lat = ms; best_n = N;
+            }
+            if (N == N_comp) {
+                X_comp = std::move(X_h);
+                XT_comp = std::move(XT_h);
+                N_comp_pad = N_pad;
+                dual_at_comp_mpairs = mpairs;
+                dual_at_comp_gbp = gbp;
+                dual_at_comp_gflops = gflops;
+            }
+        }
+
+        // 2. Per-Device Saturation Comparison (CPU FP32 vs e150 108c vs e75 88c vs Dual 196c)
+        double cpu_mpairs = 3.2;
+        double cpu_gbp = 0.0, cpu_gflops = 0.0;
+        {
+            const uint32_t Nc = 256;
+            auto cpool = generate_prebiotic_pool(Nc, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 4099);
+            uint32_t np = 0, dp = 0;
+            auto Xc = encode_kmer_spectrum_matrix(cpool, 4, np, dp);
+            auto tc0 = Clock::now();
+            float sink = 0.0f;
+            for (uint32_t i = 0; i < Nc; ++i) {
+                const float* xi = &Xc[static_cast<size_t>(i) * dp];
+                for (uint32_t j = i; j < Nc; ++j) {
+                    const float* xj = &Xc[static_cast<size_t>(j) * dp];
+                    float dot = 0.0f;
+                    for (uint32_t d = 0; d < D4; ++d) dot += xi[d] * xj[d];
+                    float f = std::max(0.0f, dot - tau);
+                    sink += f * f;
+                }
+            }
+            volatile float vsink = sink; (void)vsink;
+            double sec = std::max(ms_since(tc0) * 1e-3, 1e-9);
+            uint64_t pairs = static_cast<uint64_t>(Nc) * (Nc - 1) / 2;
+            cpu_mpairs = (static_cast<double>(pairs) / sec) / 1e6;
+            cpu_gbp    = (static_cast<double>(pairs) * dna_length / sec) / 1e9;
+            cpu_gflops = (2.0 * static_cast<double>(Nc) * Nc * D4 / sec) / 1e9;
+            rep.devices.push_back({"CPU FP32", 1, cpu_mpairs, cpu_gbp, cpu_gflops, 0.0, 0.0, 0.0, 1.0});
+        }
+
+        double e150_mpairs = 0.0, e75_mpairs = 0.0;
+        uint64_t comp_pairs = static_cast<uint64_t>(N_comp) * (N_comp - 1) / 2;
+        if (!X_comp.empty() && card0_.dev) {
+            double ms0 = bench_single_card_4mer(card0_, X_comp, XT_comp, N_comp_pad, std::max<uint32_t>(2, burst_iters / 2));
+            double sec0 = std::max(ms0 * 1e-3, 1e-9);
+            e150_mpairs = (static_cast<double>(comp_pairs) / sec0) / 1e6;
+            double gbp0 = (static_cast<double>(comp_pairs) * dna_length / sec0) / 1e9;
+            double gfl0 = (2.0 * static_cast<double>(N_comp_pad) * N_comp_pad * D4 / sec0) / 1e9;
+            auto t0 = read_tt_card_telemetry(card0_.dev_id);
+            rep.devices.push_back({"e150 (108c)", card0_.total_cores, e150_mpairs, gbp0, gfl0,
+                                   std::max(c0_max_p, t0.power_w), std::max(c0_max_t, t0.temp_c),
+                                   std::max(c0_max_clk, t0.aiclk_mhz), e150_mpairs / std::max(cpu_mpairs, 1e-6)});
+        }
+        if (!X_comp.empty() && dual_card_ && card1_.dev) {
+            double ms1 = bench_single_card_4mer(card1_, X_comp, XT_comp, N_comp_pad, std::max<uint32_t>(2, burst_iters / 2));
+            double sec1 = std::max(ms1 * 1e-3, 1e-9);
+            e75_mpairs = (static_cast<double>(comp_pairs) / sec1) / 1e6;
+            double gbp1 = (static_cast<double>(comp_pairs) * dna_length / sec1) / 1e9;
+            double gfl1 = (2.0 * static_cast<double>(N_comp_pad) * N_comp_pad * D4 / sec1) / 1e9;
+            auto t1 = read_tt_card_telemetry(card1_.dev_id);
+            rep.devices.push_back({"e75 (88c)", card1_.total_cores, e75_mpairs, gbp1, gfl1,
+                                   std::max(c1_max_p, t1.power_w), std::max(c1_max_t, t1.temp_c),
+                                   std::max(c1_max_clk, t1.aiclk_mhz), e75_mpairs / std::max(cpu_mpairs, 1e-6)});
+        }
+        if (use_dual_now()) {
+            double p_tot = c0_max_p + c1_max_p;
+            double t_max = std::max(c0_max_t, c1_max_t);
+            double dual_show_mp  = std::max(best_mpairs, dual_at_comp_mpairs);
+            double dual_show_gbp = std::max(best_gbp, dual_at_comp_gbp);
+            double dual_show_gfl = std::max(best_gflops, dual_at_comp_gflops);
+            rep.devices.push_back({"Dual 196c", card0_.total_cores + card1_.total_cores,
+                                   dual_show_mp, dual_show_gbp, dual_show_gfl,
+                                   p_tot, t_max, c0_max_clk, dual_show_mp / std::max(cpu_mpairs, 1e-6)});
+            if (e150_mpairs + e75_mpairs > 1e-6) {
+                rep.dual_scaling_efficiency = dual_at_comp_mpairs / (e150_mpairs + e75_mpairs);
+            }
+        } else {
+            rep.dual_scaling_efficiency = 1.0;
+        }
+
+        double p_comb = use_dual_now() ? (c0_max_p + c1_max_p)
+                                       : ((primary_active_card() == &card0_) ? c0_max_p : c1_max_p);
+        double p_safe = std::max(p_comb, 1.0);
+
+        // Workload A row
+        rep.workloads.push_back({"DNA 4-mer Homology (S=X·X^T + L1 Filter)", "Mpairs/s", best_n,
+                                 best_mpairs, best_gbp, best_gflops, best_lat, best_mpairs / p_safe});
+
+        // 3. Workload B: DNA Base-Pair Contact-Map & Boltzmann Saturation (E·W_bp·E^T + Kernel #1)
+        {
+            const uint32_t B_dna = quick ? 64 : 192;
+            const uint32_t L_pad = align32(dna_length);
+            auto fpool = generate_prebiotic_pool(B_dna, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 7771);
+            const float beta = safe_boltzmann_beta(TEMP_AMBIENT_K);
+
+            auto get_sat_mask = [&](CardContext& ctx, uint32_t L, uint32_t Lp) -> const Tensor& {
+                uint64_t mkey = (static_cast<uint64_t>(L) << 32) | Lp;
+                auto mit = ctx.mask_cache.find(mkey);
+                if (mit == ctx.mask_cache.end()) {
+                    auto M_h = build_hairpin_mask(L, Lp);
+                    mit = ctx.mask_cache.emplace(mkey, upload_tile_f32(ctx.dev, M_h, Lp, Lp)).first;
+                }
+                return mit->second;
+            };
+
+            auto bench_fold_card = [&](CardContext& ctx, uint32_t count) -> double {
+                const Tensor& d_M = get_sat_mask(ctx, dna_length, L_pad);
+                std::vector<Tensor> d_Es, d_ETs, d_Ps;
+                d_Es.reserve(count); d_ETs.reserve(count); d_Ps.reserve(count);
+                for (uint32_t i = 0; i < count; ++i) {
+                    uint32_t lp = 0;
+                    auto E_h = encode_onehot_tile_padded(fpool[i % fpool.size()], lp);
+                    auto ET_h = transpose_f32(E_h, L_pad, TILE_SZ);
+                    d_Es.push_back(upload_tile_f32(ctx.dev, E_h, L_pad, TILE_SZ));
+                    d_ETs.push_back(upload_tile_f32(ctx.dev, ET_h, TILE_SZ, L_pad));
+                    d_Ps.push_back(alloc_zeros_tile(ctx.dev, L_pad, L_pad));
+                }
+                auto run_wave = [&]() {
+                    for (uint32_t s = 0; s < count; s += 4) {
+                        uint32_t e = std::min(count, s + 4);
+                        std::vector<Tensor> d_EW, d_C;
+                        d_EW.reserve(e - s); d_C.reserve(e - s);
+                        for (uint32_t i = s; i < e; ++i) {
+                            d_EW.push_back(matmul_bf16(d_Es[i], *ctx.d_wbp_dna));
+                            d_C.push_back(matmul_bf16(d_EW.back(), d_ETs[i]));
+                            enqueue_bp_boltzmann(ctx, d_C.back(), d_M, d_Ps[i], L_pad, L_pad, beta);
+                        }
+                        Finish(ctx.dev->command_queue());
+                        for (auto& t : d_C) t.deallocate(true);
+                        for (auto& t : d_EW) t.deallocate(true);
+                    }
+                };
+                run_wave(); // warmup
+                auto ts = Clock::now();
+                run_wave();
+                double ms = ms_since(ts);
+                for (auto& t : d_Es) t.deallocate(true);
+                for (auto& t : d_ETs) t.deallocate(true);
+                for (auto& t : d_Ps) t.deallocate(true);
+                return ms;
+            };
+
+            double ms_fold = 0.0;
+            if (use_dual_now()) {
+                uint32_t c0_cnt = static_cast<uint32_t>(std::round(B_dna * 0.58));
+                uint32_t c1_cnt = B_dna - c0_cnt;
+                const Tensor& d_M0 = get_sat_mask(card0_, dna_length, L_pad);
+                const Tensor& d_M1 = get_sat_mask(card1_, dna_length, L_pad);
+                std::vector<Tensor> E0, ET0, P0, E1, ET1, P1;
+                for (uint32_t i = 0; i < c0_cnt; ++i) {
+                    uint32_t lp = 0;
+                    auto E_h = encode_onehot_tile_padded(fpool[i], lp);
+                    E0.push_back(upload_tile_f32(card0_.dev, E_h, L_pad, TILE_SZ));
+                    ET0.push_back(upload_tile_f32(card0_.dev, transpose_f32(E_h, L_pad, TILE_SZ), TILE_SZ, L_pad));
+                    P0.push_back(alloc_zeros_tile(card0_.dev, L_pad, L_pad));
+                }
+                for (uint32_t i = 0; i < c1_cnt; ++i) {
+                    uint32_t lp = 0;
+                    auto E_h = encode_onehot_tile_padded(fpool[c0_cnt + i], lp);
+                    E1.push_back(upload_tile_f32(card1_.dev, E_h, L_pad, TILE_SZ));
+                    ET1.push_back(upload_tile_f32(card1_.dev, transpose_f32(E_h, L_pad, TILE_SZ), TILE_SZ, L_pad));
+                    P1.push_back(alloc_zeros_tile(card1_.dev, L_pad, L_pad));
+                }
+                auto run_dual_waves = [&]() {
+                    uint32_t i0 = 0, i1 = 0;
+                    while (i0 < c0_cnt || i1 < c1_cnt) {
+                        uint32_t e1 = std::min(c1_cnt, i1 + 4);
+                        uint32_t e0 = std::min(c0_cnt, i0 + 4);
+                        std::vector<Tensor> ew1, c1, ew0, c0;
+                        for (uint32_t k = i1; k < e1; ++k) {
+                            ew1.push_back(matmul_bf16(E1[k], *card1_.d_wbp_dna));
+                            c1.push_back(matmul_bf16(ew1.back(), ET1[k]));
+                            enqueue_bp_boltzmann(card1_, c1.back(), d_M1, P1[k], L_pad, L_pad, beta);
+                        }
+                        for (uint32_t k = i0; k < e0; ++k) {
+                            ew0.push_back(matmul_bf16(E0[k], *card0_.d_wbp_dna));
+                            c0.push_back(matmul_bf16(ew0.back(), ET0[k]));
+                            enqueue_bp_boltzmann(card0_, c0.back(), d_M0, P0[k], L_pad, L_pad, beta);
+                        }
+                        if (e0 > i0) Finish(card0_.dev->command_queue());
+                        if (e1 > i1) Finish(card1_.dev->command_queue());
+                        for (auto& t : c0) t.deallocate(true);
+                        for (auto& t : ew0) t.deallocate(true);
+                        for (auto& t : c1) t.deallocate(true);
+                        for (auto& t : ew1) t.deallocate(true);
+                        i0 = e0; i1 = e1;
+                    }
+                };
+                run_dual_waves(); // warmup
+                auto ts = Clock::now();
+                run_dual_waves();
+                ms_fold = ms_since(ts);
+                sample_load_tel();
+                for (auto& t : E0) t.deallocate(true); for (auto& t : ET0) t.deallocate(true); for (auto& t : P0) t.deallocate(true);
+                for (auto& t : E1) t.deallocate(true); for (auto& t : ET1) t.deallocate(true); for (auto& t : P1) t.deallocate(true);
+            } else {
+                ms_fold = bench_fold_card(*primary_active_card(), B_dna);
+            }
+
+            double sec = std::max(ms_fold * 1e-3, 1e-9);
+            double kseq = (static_cast<double>(B_dna) / sec) / 1e3;
+            double gbp  = (static_cast<double>(B_dna) * dna_length / sec) / 1e9;
+            double gfl  = (static_cast<double>(B_dna) * (2.0 * L_pad * TILE_SZ * TILE_SZ + 2.0 * L_pad * L_pad * TILE_SZ) / sec) / 1e9;
+            rep.peak_dna_fold_kseq_s = kseq;
+            rep.workloads.push_back({"DNA BP-Fold Boltzmann (E·W_bp·E^T + Exp)", "kSeq/s", B_dna,
+                                     kseq, gbp, gfl, ms_fold, kseq / p_safe});
+        }
+
+        // 4. Workload C: DNA Exact 1-Hot Pairwise Hamming Saturation (D_H = L - S·S^T)
+        {
+            const uint32_t N_ham = quick ? 1024 : 2048;
+            auto hpool = generate_prebiotic_pool(N_ham, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 8881);
+            uint32_t N_pad = 0, D_pad = 0;
+            auto H_h  = encode_batch_onehot_flat(hpool, dna_length, N_pad, D_pad);
+            auto HT_h = transpose_f32(H_h, N_pad, D_pad);
+
+            double ms_ham = 0.0;
+            const uint32_t hiters = std::max<uint32_t>(2, burst_iters);
+            if (use_dual_now() && N_pad >= 2 * TILE_SZ) {
+                uint32_t rows0 = align32(static_cast<uint32_t>(std::round(N_pad * 0.58)));
+                rows0 = std::clamp<uint32_t>(rows0, TILE_SZ, N_pad - TILE_SZ);
+                uint32_t rows1 = N_pad - rows0;
+                std::vector<float> H0(H_h.begin(), H_h.begin() + static_cast<size_t>(rows0) * D_pad);
+                std::vector<float> H1(H_h.begin() + static_cast<size_t>(rows0) * D_pad, H_h.end());
+                Tensor d_H1 = upload_tile_f32(card1_.dev, H1, rows1, D_pad);
+                Tensor d_HT1 = upload_tile_f32(card1_.dev, HT_h, D_pad, N_pad);
+                Tensor d_H0 = upload_tile_f32(card0_.dev, H0, rows0, D_pad);
+                Tensor d_HT0 = upload_tile_f32(card0_.dev, HT_h, D_pad, N_pad);
+                {
+                    Tensor m1 = matmul_bf16(d_H1, d_HT1);
+                    Tensor m0 = matmul_bf16(d_H0, d_HT0);
+                    Finish(card0_.dev->command_queue()); Finish(card1_.dev->command_queue());
+                    m0.deallocate(true); m1.deallocate(true);
+                }
+                auto ts = Clock::now();
+                uint32_t rem = hiters;
+                while (rem > 0) {
+                    uint32_t w = std::min<uint32_t>(rem, 4);
+                    std::vector<Tensor> inf0, inf1;
+                    for (uint32_t k = 0; k < w; ++k) {
+                        inf1.push_back(matmul_bf16(d_H1, d_HT1));
+                        inf0.push_back(matmul_bf16(d_H0, d_HT0));
+                    }
+                    sample_load_tel();
+                    Finish(card0_.dev->command_queue()); Finish(card1_.dev->command_queue());
+                    for (auto& t : inf0) t.deallocate(true);
+                    for (auto& t : inf1) t.deallocate(true);
+                    rem -= w;
+                }
+                ms_ham = ms_since(ts) / static_cast<double>(hiters);
+                d_H0.deallocate(true); d_HT0.deallocate(true);
+                d_H1.deallocate(true); d_HT1.deallocate(true);
+            } else {
+                CardContext* cc = primary_active_card();
+                Tensor d_H  = upload_tile_f32(cc->dev, H_h,  N_pad, D_pad);
+                Tensor d_HT = upload_tile_f32(cc->dev, HT_h, D_pad, N_pad);
+                { Tensor m = matmul_bf16(d_H, d_HT); Finish(cc->dev->command_queue()); m.deallocate(true); }
+                auto ts = Clock::now();
+                uint32_t rem = hiters;
+                while (rem > 0) {
+                    uint32_t w = std::min<uint32_t>(rem, 4);
+                    std::vector<Tensor> inf;
+                    for (uint32_t k = 0; k < w; ++k) inf.push_back(matmul_bf16(d_H, d_HT));
+                    sample_load_tel();
+                    Finish(cc->dev->command_queue());
+                    for (auto& t : inf) t.deallocate(true);
+                    rem -= w;
+                }
+                ms_ham = ms_since(ts) / static_cast<double>(hiters);
+                d_H.deallocate(true); d_HT.deallocate(true);
+            }
+
+            double sec = std::max(ms_ham * 1e-3, 1e-9);
+            uint64_t pairs = static_cast<uint64_t>(N_ham) * (N_ham - 1) / 2;
+            double mpairs = (static_cast<double>(pairs) / sec) / 1e6;
+            double gbp    = (static_cast<double>(pairs) * dna_length / sec) / 1e9;
+            double gfl    = (2.0 * static_cast<double>(N_pad) * N_pad * D_pad / sec) / 1e9;
+            rep.workloads.push_back({"DNA 1-Hot Pairwise Hamming (D = L - S·S^T)", "Mpairs/s", N_ham,
+                                     mpairs, gbp, gfl, ms_ham, mpairs / p_safe});
+            if (mpairs > best_mpairs) { best_mpairs = mpairs; }
+            if (gbp > best_gbp) { best_gbp = gbp; }
+            if (gfl > best_gflops) { best_gflops = gfl; }
+        }
+
+        rep.peak_mpairs_per_sec    = best_mpairs;
+        rep.peak_gbp_pairs_per_sec = best_gbp;
+        rep.peak_tflops            = best_gflops / 1000.0;
+        rep.combined_power_w       = p_comb;
+        rep.mpairs_per_watt        = best_mpairs / p_safe;
+        rep.card0_load_temp_c      = c0_max_t;
+        rep.card0_load_power_w     = c0_max_p;
+        rep.card0_load_aiclk_mhz   = c0_max_clk;
+        rep.card1_load_temp_c      = c1_max_t;
+        rep.card1_load_power_w     = c1_max_p;
+        rep.card1_load_aiclk_mhz   = c1_max_clk;
+        rep.aer_errors             = aer_max;
+        double max_ramp_mp = 0.0;
+        for (const auto& pt : rep.ramp) max_ramp_mp = std::max(max_ramp_mp, pt.mpairs_per_sec);
+        rep.saturation_ratio       = (!rep.ramp.empty() && max_ramp_mp > 1e-9)
+            ? std::clamp(rep.ramp.back().mpairs_per_sec / max_ramp_mp, 0.0, 1.0)
+            : 1.0;
+        rep.total_ms = ms_since(t0_all);
+        return rep;
     }
 
     void shutdown() {

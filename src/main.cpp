@@ -346,6 +346,59 @@ void write_monte_carlo_json(const std::string& path, const MonteCarloReport& r) 
     f << "]\n}\n";
 }
 
+void write_dna_saturation_json(const std::string& path, const DnaSaturationReport& r) {
+    std::ofstream f(path);
+    f << std::fixed << std::setprecision(4);
+    f << "{\n"
+      << "  \"backend\": \"" << json_escape(r.backend_name) << "\",\n"
+      << "  \"dna_length\": " << r.dna_length << ",\n"
+      << "  \"burst_iters\": " << r.burst_iters << ",\n"
+      << "  \"total_ms\": " << r.total_ms << ",\n"
+      << "  \"peak_mpairs_per_sec\": " << r.peak_mpairs_per_sec << ",\n"
+      << "  \"peak_gbp_pairs_per_sec\": " << r.peak_gbp_pairs_per_sec << ",\n"
+      << "  \"peak_tflops\": " << r.peak_tflops << ",\n"
+      << "  \"peak_dna_fold_kseq_s\": " << r.peak_dna_fold_kseq_s << ",\n"
+      << "  \"dual_scaling_efficiency\": " << r.dual_scaling_efficiency << ",\n"
+      << "  \"saturation_ratio\": " << r.saturation_ratio << ",\n"
+      << "  \"combined_power_w\": " << r.combined_power_w << ",\n"
+      << "  \"mpairs_per_watt\": " << r.mpairs_per_watt << ",\n"
+      << "  \"card0_load_temp_c\": " << r.card0_load_temp_c << ",\n"
+      << "  \"card0_load_power_w\": " << r.card0_load_power_w << ",\n"
+      << "  \"card0_load_aiclk_mhz\": " << r.card0_load_aiclk_mhz << ",\n"
+      << "  \"card1_load_temp_c\": " << r.card1_load_temp_c << ",\n"
+      << "  \"card1_load_power_w\": " << r.card1_load_power_w << ",\n"
+      << "  \"card1_load_aiclk_mhz\": " << r.card1_load_aiclk_mhz << ",\n"
+      << "  \"aer_errors\": " << r.aer_errors << ",\n"
+      << "  \"ramp\": [\n";
+    for (size_t i = 0; i < r.ramp.size(); ++i) {
+        const auto& p = r.ramp[i];
+        f << "    {\"n\": " << p.batch_n << ", \"pairs\": " << p.dna_pairs
+          << ", \"ms\": " << p.compute_ms << ", \"mpairs_s\": " << p.mpairs_per_sec
+          << ", \"gbp_s\": " << p.gbp_pairs_per_sec << ", \"gflops\": " << p.gflops << "}"
+          << (i + 1 < r.ramp.size() ? ",\n" : "\n");
+    }
+    f << "  ],\n  \"workloads\": [\n";
+    for (size_t i = 0; i < r.workloads.size(); ++i) {
+        const auto& w = r.workloads[i];
+        f << "    {\"workload\": \"" << json_escape(w.workload) << "\", \"unit\": \"" << json_escape(w.unit_label)
+          << "\", \"n\": " << w.batch_n << ", \"rate\": " << w.primary_rate
+          << ", \"gbp_s\": " << w.gbp_per_sec << ", \"gflops\": " << w.gflops
+          << ", \"ms\": " << w.latency_ms << ", \"per_watt\": " << w.rate_per_watt << "}"
+          << (i + 1 < r.workloads.size() ? ",\n" : "\n");
+    }
+    f << "  ],\n  \"devices\": [\n";
+    for (size_t i = 0; i < r.devices.size(); ++i) {
+        const auto& d = r.devices[i];
+        f << "    {\"device\": \"" << json_escape(d.device_label) << "\", \"cores\": " << d.cores
+          << ", \"mpairs_s\": " << d.peak_mpairs_s << ", \"gbp_s\": " << d.peak_gbp_s
+          << ", \"gflops\": " << d.peak_gflops << ", \"power_w\": " << d.power_w
+          << ", \"temp_c\": " << d.temp_c << ", \"aiclk_mhz\": " << d.aiclk_mhz
+          << ", \"speedup\": " << d.speedup_vs_cpu << "}"
+          << (i + 1 < r.devices.size() ? ",\n" : "\n");
+    }
+    f << "  ]\n}\n";
+}
+
 void write_kernels_json(const std::string& path, const std::vector<KernelBenchResult>& kb) {
     std::ofstream f(path);
     f << std::fixed << std::setprecision(6);
@@ -1023,6 +1076,36 @@ int main(int argc, char** argv) {
                       << " | P95=" << r.p95 << " | max=" << r.max_val << "\n"
                       << "  " << r.phase_criterion << " = " << std::setprecision(1) << (r.phase_transition_prob * 100.0)
                       << "% | time=" << r.compute_ms << " ms (split=" << tel.items_card0 << "/" << tel.items_card1 << ")\n";
+            return 0;
+        }
+        if (cmd == "dna-saturation") {
+            uint32_t len   = get_u32(argc, argv, "--len", 64);
+            uint32_t iters = get_u32(argc, argv, "--iters", 6);
+            bool quick     = has_flag(argc, argv, "--quick");
+            auto mode      = parse_mode(get_arg(argc, argv, "--mode", "dual"));
+            std::string j  = get_arg(argc, argv, "--json", "");
+
+            TTAbioBackend be;
+            init_backend_for_mode(be, mode, kdir);
+            auto r = be.run_dna_saturation(len, iters, quick);
+            if (!j.empty()) write_dna_saturation_json(j, r);
+            std::cout << "DNA-Saturation [" << r.backend_name << "] | L=" << r.dna_length
+                      << " nt | peak=" << std::fixed << std::setprecision(2) << r.peak_mpairs_per_sec
+                      << " Mpairs/s (" << r.peak_gbp_pairs_per_sec << " Gbp-pairs/s, "
+                      << std::setprecision(3) << r.peak_tflops << " TFLOPS)"
+                      << " | fold=" << std::setprecision(2) << r.peak_dna_fold_kseq_s << " kSeq/s"
+                      << " | dual_eff=" << std::setprecision(1) << (r.dual_scaling_efficiency * 100.0) << "%"
+                      << " | power=" << r.combined_power_w << "W (" << std::setprecision(2) << r.mpairs_per_watt << " Mp/s/W)"
+                      << " | AER=" << r.aer_errors << " | time=" << std::setprecision(1) << r.total_ms << " ms\n";
+            for (const auto& d : r.devices) {
+                std::cout << "  " << std::left << std::setw(14) << d.device_label
+                          << " | " << std::setw(6) << (std::to_string(d.cores) + "c")
+                          << " | " << std::fixed << std::setprecision(2) << d.peak_mpairs_s << " Mpairs/s"
+                          << " | " << d.peak_gbp_s << " Gbp/s"
+                          << " | " << std::setprecision(1) << d.peak_gflops << " GFLOPS"
+                          << " | " << d.power_w << "W " << d.temp_c << "C " << d.aiclk_mhz << "MHz"
+                          << " | " << std::setprecision(2) << d.speedup_vs_cpu << "x CPU\n";
+            }
             return 0;
         }
         if (cmd == "bench-kernels") {
