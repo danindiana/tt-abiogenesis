@@ -454,6 +454,7 @@ struct DnaSatDeviceBar {
 
 struct DnaSaturationReport {
     std::string backend_name = "cpu";
+    std::string source_label = "synthetic";
     uint32_t    dna_length = 64;
     uint32_t    burst_iters = 6;
     double      total_ms = 0.0;
@@ -475,6 +476,29 @@ struct DnaSaturationReport {
     std::vector<DnaSatRampPoint>   ramp;
     std::vector<DnaSatWorkloadRow> workloads;
     std::vector<DnaSatDeviceBar>   devices;
+};
+
+struct DnaBurnInTick {
+    std::string backend_name = "cpu";
+    std::string source_label = "synthetic";
+    uint32_t    batch_n = 0;
+    uint32_t    dna_length = 64;
+    uint32_t    burst_iters = 4;
+    uint64_t    pairs_processed = 0;
+    double      elapsed_ms = 0.0;
+    double      mpairs_4mer_s = 0.0;
+    double      mpairs_hamming_s = 0.0;
+    double      gbp_pairs_s = 0.0;
+    double      tflops = 0.0;
+    double      card0_temp_c = 0.0;
+    double      card0_power_w = 0.0;
+    double      card0_aiclk_mhz = 0.0;
+    double      card1_temp_c = 0.0;
+    double      card1_power_w = 0.0;
+    double      card1_aiclk_mhz = 0.0;
+    double      total_power_w = 0.0;
+    double      mpairs_per_watt = 0.0;
+    uint64_t    aer_errors = 0;
 };
 
 // Module 4 output: Pairwise k-mer homology + Smith-Waterman local alignment

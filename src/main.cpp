@@ -1083,11 +1083,20 @@ int main(int argc, char** argv) {
             uint32_t iters = get_u32(argc, argv, "--iters", 6);
             bool quick     = has_flag(argc, argv, "--quick");
             auto mode      = parse_mode(get_arg(argc, argv, "--mode", "dual"));
+            std::string fa = get_arg(argc, argv, "--fasta", "");
             std::string j  = get_arg(argc, argv, "--json", "");
+
+            std::vector<SequenceRecord> custom_pool;
+            std::string src_label = "synthetic";
+            if (!fa.empty()) {
+                custom_pool = load_fasta_file(fa);
+                size_t p = fa.find_last_of("/\\");
+                src_label = "fasta:" + ((p == std::string::npos) ? fa : fa.substr(p + 1));
+            }
 
             TTAbioBackend be;
             init_backend_for_mode(be, mode, kdir);
-            auto r = be.run_dna_saturation(len, iters, quick);
+            auto r = be.run_dna_saturation(len, iters, quick, custom_pool.empty() ? nullptr : &custom_pool, src_label);
             if (!j.empty()) write_dna_saturation_json(j, r);
             std::cout << "DNA-Saturation [" << r.backend_name << "] | L=" << r.dna_length
                       << " nt | peak=" << std::fixed << std::setprecision(2) << r.peak_mpairs_per_sec

@@ -64,6 +64,10 @@ int32_t abio_run_monte_carlo_json(AbioEngineHandle* h, int32_t target, uint32_t 
                                   uint64_t seed, double temp_k, char* out, uint32_t cap);
 int32_t abio_run_dna_saturation_json(AbioEngineHandle* h, uint32_t dna_length, uint32_t burst_iters,
                                      int32_t quick, char* out, uint32_t cap);
+int32_t abio_run_dna_burnin_tick_json(AbioEngineHandle* h, uint32_t dna_length, uint32_t batch_n,
+                                      uint32_t burst_iters, char* out, uint32_t cap);
+int32_t abio_load_fasta_file(AbioEngineHandle* h, const char* fasta_path, char* out, uint32_t cap);
+int32_t abio_set_use_fasta(AbioEngineHandle* h, int32_t enable);
 int32_t abio_bench_kernels_json(AbioEngineHandle* h, uint32_t rows, uint32_t cols,
                                 char* out, uint32_t cap);
 

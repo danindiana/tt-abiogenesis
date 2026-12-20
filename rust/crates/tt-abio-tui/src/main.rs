@@ -13,11 +13,13 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Bar, BarChart, BarGroup, Block, Borders, Cell, Gauge, Paragraph, Row, Sparkline, Table, Tabs, Wrap};
 use ratatui::{Frame, Terminal};
+use std::fs;
 use std::io;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 #[derive(Parser, Debug)]
-#[command(name = "tt-abio-tui", version = "2.0.0", about = "Ratatui Research Workbench for Dual Tenstorrent Grayskull Abiogenesis")]
+#[command(name = "tt-abio-tui", version = "2.2.0", about = "Ratatui Research Workbench for Dual Tenstorrent Grayskull Abiogenesis")]
 struct Args {
     /// Disable Tenstorrent hardware initialization (run portable CPU mode)
     #[arg(long)]
@@ -27,11 +29,19 @@ struct Args {
     #[arg(long, default_value = "kernels")]
     kernels: String,
 
-    /// Headless render verification across all 6 tabs using Ratatui TestBackend
+    /// Optional real-world DNA/RNA FASTA file to import into Tabs 2, 5, and 8
+    #[arg(long)]
+    fasta: Option<String>,
+
+    /// Directory for 'x' active-tab JSON/CSV snapshot exports
+    #[arg(long, default_value = "data/snapshots")]
+    export_dir: String,
+
+    /// Headless render verification across all 8 tabs using Ratatui TestBackend
     #[arg(long)]
     check_render: bool,
 
-    /// Print rendered text preview of Overview & Fold tabs during --check-render
+    /// Print rendered text preview of Overview & DNA Saturation tabs during --check-render
     #[arg(long)]
     dump_preview: bool,
 }
@@ -55,10 +65,40 @@ const TAB_LAY_GUIDES: [&str; 8] = [
     "Molecular Family Tree & Motifs: Compares every DNA/RNA strand against every other strand at once across all 196 Tenstorrent cores (split 58%/42%) to spot relatives, verifies letter-by-letter (Smith-Waterman), and hunts ribozyme motifs. Press 'e' for Convergent Evo-Search.",
     "Volcanic Hot-Spring Evolution: Cycles between warm water (unfolded strands break) and hot dry films (strands glue together inside lipid 'protocells'). Watch strands lengthen, balance GC% to unzip at 80°C, and evolve proto-ribozymes! Press 'e' to optimize geochemistry.",
     "Monte-Carlo & Evolutionary Search Lab: Runs dozens of randomized worlds (Monte-Carlo ensemble) to measure exact averages, 95% confidence intervals & phase-transition odds, paired with Evolutionary Search optimizing molecules. Press 'm' to pick experiment, 'r' to run!",
-    "DNA Throughput at Silicon Saturation: Pushes both Tenstorrent AI cards (108+88=196 cores) to full throttle on DNA strands — measuring Million DNA pairs/sec, Billion base-pairs/sec, TFLOPS & Watts across CPU, e150, e75, and Dual 196c. Press 'r' for full burst or 'l' for DNA len.",
+    "DNA Throughput at Silicon Saturation: Pushes both Tenstorrent AI cards (108+88=196 cores) to full throttle on DNA strands — measuring Million DNA pairs/sec, TFLOPS & Watts. Press 'c' for continuous live Burn-In sparklines, 'r' for full ramp, 'l' for DNA len, 'x' to export!",
 ];
 
 const DNA_LEN_PRESETS: [u32; 3] = [64, 96, 128];
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+struct BurnInState {
+    active: bool,
+    view_burnin: bool,
+    total_ticks: u64,
+    total_pairs: u64,
+    peak_mpairs: f64,
+    peak_tflops: f64,
+    peak_power_w: f64,
+    max_temp_c: f64,
+    aer_errors: u64,
+    history: Vec<DnaBurnInTick>,
+}
+
+impl BurnInState {
+    fn record(&mut self, t: DnaBurnInTick) {
+        self.total_ticks += 1;
+        self.total_pairs = self.total_pairs.saturating_add(t.pairs);
+        self.peak_mpairs = self.peak_mpairs.max(t.mpairs_ham).max(t.mpairs_4mer);
+        self.peak_tflops = self.peak_tflops.max(t.tflops);
+        self.peak_power_w = self.peak_power_w.max(t.power_w);
+        self.max_temp_c = self.max_temp_c.max(t.c0_temp).max(t.c1_temp);
+        self.aer_errors = self.aer_errors.max(t.aer);
+        self.history.push(t);
+        if self.history.len() > 60 {
+            self.history.remove(0);
+        }
+    }
+}
 
 const MC_TARGETS: [&str; 7] = [
     "BP-Fold (MFE)",
@@ -81,6 +121,10 @@ struct App {
     dna_len_idx: usize,
     temp_idx: usize,
     is_dna: bool,
+    fasta_info: Option<FastaLoadInfo>,
+    use_fasta: bool,
+    export_dir: String,
+    burnin: BurnInState,
     card0: CardTelemetry,
     card1: CardTelemetry,
     status_msg: String,
@@ -98,9 +142,34 @@ struct App {
 }
 
 impl App {
-    fn new(enable_tt: bool, kernels: &str) -> Result<Self> {
-        let engine = AbioEngine::new(enable_tt, true, kernels)?;
+    fn new(enable_tt: bool, kernels: &str, fasta_path: Option<&str>, export_dir: &str) -> Result<Self> {
+        let mut engine = AbioEngine::new(enable_tt, true, kernels)?;
         let desc = engine.describe();
+        let mut fasta_info: Option<FastaLoadInfo> = None;
+        let mut use_fasta = false;
+        let mut is_dna = false;
+        let mut init_status = format!("Initialized: {}", desc);
+
+        if let Some(fp) = fasta_path {
+            match engine.load_fasta_file(fp) {
+                Ok(info) if info.loaded => {
+                    is_dna = info.is_dna;
+                    init_status = format!(
+                        "Loaded FASTA '{}' ({} seqs, {:.0}nt avg, GC={:.0}%) | {}",
+                        info.label, info.count, info.mean_len, info.mean_gc * 100.0, desc
+                    );
+                    fasta_info = Some(info);
+                    use_fasta = true;
+                }
+                Ok(info) => {
+                    init_status = format!("FASTA '{}' warning: {} | {}", fp, info.error, desc);
+                }
+                Err(e) => {
+                    init_status = format!("FASTA '{}' error: {} | {}", fp, e, desc);
+                }
+            }
+        }
+
         let mut app = Self {
             engine,
             tab: 0,
@@ -109,10 +178,14 @@ impl App {
             mc_target_idx: 0,
             dna_len_idx: 0, // 64 nt default
             temp_idx: 1, // 298.15 K ambient
-            is_dna: false,
+            is_dna,
+            fasta_info,
+            use_fasta,
+            export_dir: export_dir.to_string(),
+            burnin: BurnInState::default(),
             card0: AbioEngine::read_telemetry(0),
             card1: AbioEngine::read_telemetry(1),
-            status_msg: format!("Initialized: {}", desc),
+            status_msg: init_status,
             fold_rep: None,
             nn_rep: None,
             qs_rep: None,
@@ -275,15 +348,209 @@ impl App {
     }
 
     fn run_dna_sat(&mut self, quick: bool) -> Result<String> {
+        self.burnin.active = false;
+        self.burnin.view_burnin = false;
         let len = DNA_LEN_PRESETS[self.dna_len_idx];
         let iters = if quick { 2 } else { 6 };
         let r = self.engine.run_dna_saturation(len, iters, quick)?;
         let msg = format!(
-            "DNA Saturation (L={}nt): {:.1} Mpairs/s | {:.2} Gbp/s | {:.3} TFLOPS | {:.1}W ({:.1} ms)",
-            r.dna_len, r.peak_mpairs, r.peak_gbp, r.peak_tflops, r.power_w, r.total_ms
+            "DNA Saturation (L={}nt, {}): {:.1} Mp/s | {:.2} Gbp/s | {:.3} TFLOPS | {:.1}W ({:.1} ms)",
+            r.dna_len,
+            if r.source.is_empty() { "synthetic" } else { &r.source },
+            r.peak_mpairs, r.peak_gbp, r.peak_tflops, r.power_w, r.total_ms
         );
         self.sat_rep = Some(r);
         Ok(msg)
+    }
+
+    fn step_burnin(&mut self, quick: bool) -> Result<String> {
+        let len = DNA_LEN_PRESETS[self.dna_len_idx];
+        let batch_n = if self.engine.is_silicon_ready() && self.engine.active_mode() != 0 {
+            if quick { 1024 } else { 2048 }
+        } else {
+            256
+        };
+        let iters = if quick { 2 } else { 6 };
+        let tick = self.engine.run_dna_burnin_tick(len, batch_n, iters)?;
+        let msg = format!(
+            "BURN-IN #{} | Ham {:.1} Mp/s | 4-mer {:.1} Mp/s | {:.2} TFLOPS | {:.0}W | e150 {:.1}°C e75 {:.1}°C | AER={}",
+            self.burnin.total_ticks + 1,
+            tick.mpairs_ham, tick.mpairs_4mer, tick.tflops, tick.power_w,
+            tick.c0_temp, tick.c1_temp, tick.aer
+        );
+        self.burnin.record(tick);
+        self.refresh_telemetry();
+        Ok(msg)
+    }
+
+    fn toggle_burnin(&mut self) {
+        self.tab = 7;
+        self.burnin.active = !self.burnin.active;
+        if self.burnin.active {
+            self.burnin.view_burnin = true;
+            match self.step_burnin(false) {
+                Ok(m) => self.status_msg = m,
+                Err(e) => {
+                    self.burnin.active = false;
+                    self.status_msg = format!("Burn-In error: {}", e);
+                }
+            }
+        } else {
+            self.status_msg = format!(
+                "Burn-In PAUSED after {} ticks ({:.2} B DNA pairs, peak {:.1} Mp/s) — press 'c' to resume or 'r' for ramp",
+                self.burnin.total_ticks,
+                self.burnin.total_pairs as f64 / 1e9,
+                self.burnin.peak_mpairs
+            );
+        }
+    }
+
+    fn toggle_fasta_source(&mut self) {
+        if let Some(info) = &self.fasta_info {
+            let next = !self.use_fasta;
+            self.use_fasta = self.engine.set_use_fasta(next);
+            self.status_msg = if self.use_fasta {
+                format!("Input source -> FASTA '{}' ({} seqs) — press 'r' to re-run", info.label, info.count)
+            } else {
+                "Input source -> SYNTHETIC prebiotic pools — press 'r' to re-run".to_string()
+            };
+        } else {
+            self.status_msg = "No FASTA loaded (pass --fasta <file.fasta> at launch)".to_string();
+        }
+    }
+
+    fn export_active_tab(&self) -> Result<(String, String)> {
+        fs::create_dir_all(&self.export_dir)?;
+        let ts = Local::now().format("%Y%m%d_%H%M%S");
+        let slug = match self.tab {
+            0 => "tab1_overview",
+            1 => "tab2_fold_nn",
+            2 => "tab3_eigen_qs",
+            3 => "tab4_raf_vaidya",
+            4 => "tab5_homology",
+            5 => "tab6_wetdry",
+            6 => "tab7_mc_evo",
+            _ => "tab8_dna_sat",
+        };
+        let base = Path::new(&self.export_dir).join(format!("{}_{}", slug, ts));
+        let json_path = format!("{}.json", base.display());
+        let csv_path  = format!("{}.csv",  base.display());
+
+        let (json_str, csv_str) = match self.tab {
+            0 => {
+                let payload = serde_json::json!({
+                    "tab": "overview",
+                    "backend": self.engine.describe(),
+                    "card0": &self.card0,
+                    "card1": &self.card1,
+                    "kernels": &self.kb_rep,
+                });
+                let mut csv = String::from("kernel,card,unfused_us,fused_us,speedup,pcc\n");
+                if let Some(kb) = &self.kb_rep {
+                    for k in &kb.kernels {
+                        csv.push_str(&format!("{},{},{:.3},{:.3},{:.3},{:.6}\n",
+                            k.name, k.card, k.unfused_us, k.fused_us, k.speedup, k.pcc));
+                    }
+                }
+                (serde_json::to_string_pretty(&payload)?, csv)
+            }
+            1 => {
+                let payload = serde_json::json!({
+                    "tab": "fold_nn",
+                    "fold": &self.fold_rep,
+                    "neutral_net": &self.nn_rep,
+                });
+                let mut csv = String::from("id,gc,mfe_kcal,ens_fe_kcal,mfe_prob,tm_c,paired_frac,loops,seq,dot_bracket\n");
+                if let Some(fr) = &self.fold_rep {
+                    for r in &fr.results {
+                        csv.push_str(&format!("{},{:.4},{:.3},{:.3},{:.4},{:.2},{:.4},{},{},{}\n",
+                            r.id, r.gc, r.mfe, r.ens_fe, r.mfe_prob, r.tm_c, r.paired, r.loops, r.seq, r.db));
+                    }
+                }
+                (serde_json::to_string_pretty(&payload)?, csv)
+            }
+            2 => {
+                let payload = serde_json::json!({ "tab": "eigen_qs", "quasispecies": &self.qs_rep });
+                let mut csv = String::from("mu,master_fraction,shannon_diversity,mean_hamming\n");
+                if let Some(qs) = &self.qs_rep {
+                    for p in &qs.curve {
+                        csv.push_str(&format!("{:.6},{:.6},{:.4},{:.4}\n", p.mu, p.mf, p.div, p.hd));
+                    }
+                }
+                (serde_json::to_string_pretty(&payload)?, csv)
+            }
+            3 => {
+                let payload = serde_json::json!({ "tab": "raf_vaidya", "raf": &self.raf_rep, "coop_race": &self.coop_rep });
+                let mut csv = String::from("density_p,max_raf,max_caf,irr_raf,final_biomass\n");
+                if let Some(raf) = &self.raf_rep {
+                    for p in &raf.points {
+                        csv.push_str(&format!("{:.4},{},{},{},{:.4}\n", p.p, p.raf, p.caf, p.irr, p.biomass));
+                    }
+                }
+                (serde_json::to_string_pretty(&payload)?, csv)
+            }
+            4 => {
+                let payload = serde_json::json!({ "tab": "homology", "homology": &self.hom_rep });
+                let mut csv = String::from("seq_a,seq_b,cosine_sim,sw_score,sw_identity\n");
+                if let Some(hm) = &self.hom_rep {
+                    for h in &hm.hits {
+                        csv.push_str(&format!("{},{},{:.4},{},{:.4}\n", h.a, h.b, h.cos, h.sw, h.id));
+                    }
+                }
+                (serde_json::to_string_pretty(&payload)?, csv)
+            }
+            5 => {
+                let payload = serde_json::json!({ "tab": "wetdry", "wetdry": &self.wd_rep });
+                let mut csv = String::from("cycle,mean_len,mean_gc,mean_mfe,mean_tm_c,strand_release,protocells,ribozymes\n");
+                if let Some(wd) = &self.wd_rep {
+                    for p in &wd.history {
+                        csv.push_str(&format!("{},{:.3},{:.4},{:.3},{:.2},{:.4},{},{}\n",
+                            p.c, p.len, p.gc, p.mfe, p.tm, p.rel, p.proto, p.ribo));
+                    }
+                }
+                (serde_json::to_string_pretty(&payload)?, csv)
+            }
+            6 => {
+                let payload = serde_json::json!({ "tab": "mc_evo", "monte_carlo": &self.mc_rep, "evo_search": &self.evo_rep });
+                let mut csv = String::from("trial_idx,mc_sample,evo_gen_score\n");
+                let n_mc = self.mc_rep.as_ref().map(|m| m.samples.len()).unwrap_or(0);
+                let n_ev = self.evo_rep.as_ref().map(|e| e.traj.len()).unwrap_or(0);
+                for i in 0..n_mc.max(n_ev) {
+                    let s_mc = self.mc_rep.as_ref().and_then(|m| m.samples.get(i)).map(|v| format!("{:.5}", v)).unwrap_or_default();
+                    let s_ev = self.evo_rep.as_ref().and_then(|e| e.traj.get(i)).map(|v| format!("{:.5}", v)).unwrap_or_default();
+                    csv.push_str(&format!("{},{},{}\n", i, s_mc, s_ev));
+                }
+                (serde_json::to_string_pretty(&payload)?, csv)
+            }
+            _ => {
+                let payload = serde_json::json!({
+                    "tab": "dna_sat",
+                    "saturation": &self.sat_rep,
+                    "burnin": &self.burnin,
+                });
+                let mut csv = String::new();
+                if self.burnin.view_burnin && !self.burnin.history.is_empty() {
+                    csv.push_str("tick,n,mpairs_4mer,mpairs_ham,gbp_s,tflops,power_w,c0_temp,c1_temp,aer\n");
+                    for (idx, t) in self.burnin.history.iter().enumerate() {
+                        csv.push_str(&format!("{},{},{:.2},{:.2},{:.2},{:.4},{:.1},{:.1},{:.1},{}\n",
+                            idx + 1, t.n, t.mpairs_4mer, t.mpairs_ham, t.gbp, t.tflops, t.power_w, t.c0_temp, t.c1_temp, t.aer));
+                    }
+                } else {
+                    csv.push_str("batch_n,dna_pairs,compute_ms,mpairs_s,gbp_s,gflops\n");
+                    if let Some(sat) = &self.sat_rep {
+                        for p in &sat.ramp {
+                            csv.push_str(&format!("{},{},{:.4},{:.2},{:.2},{:.2}\n",
+                                p.n, p.pairs, p.ms, p.mpairs, p.gbp, p.gflops));
+                        }
+                    }
+                }
+                (serde_json::to_string_pretty(&payload)?, csv)
+            }
+        };
+
+        fs::write(&json_path, json_str)?;
+        fs::write(&csv_path, csv_str)?;
+        Ok((json_path, csv_path))
     }
 
     fn run_all_tabs_once(&mut self) {
@@ -295,6 +562,8 @@ impl App {
         if let Ok(m) = self.run_dna_sat(true) {
             self.status_msg = m;
         }
+        let _ = self.step_burnin(true);
+        let _ = self.step_burnin(true);
         self.refresh_telemetry();
         self.tab = 0;
     }
@@ -383,13 +652,13 @@ fn draw_ui(f: &mut Frame, app: &App) {
     };
 
     let seed_badge = if app.randomize_seed {
-        (" SEED: RANDOM ", Color::Black, Color::LightRed)
+        (" SEED: RND ", Color::Black, Color::LightRed)
     } else {
-        (" SEED: FIXED ", Color::Black, Color::Gray)
+        (" SEED: FIX ", Color::Black, Color::Gray)
     };
-    let header = Paragraph::new(Line::from(vec![
+    let mut header_spans = vec![
         Span::styled(
-            " tt-abiogenesis v2.1 ",
+            " tt-abiogenesis v2.2 ",
             Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
@@ -402,13 +671,36 @@ fn draw_ui(f: &mut Frame, app: &App) {
             seed_badge.0,
             Style::default().fg(seed_badge.1).bg(seed_badge.2).add_modifier(Modifier::BOLD),
         ),
+    ];
+    if app.burnin.active {
+        header_spans.push(Span::raw(" "));
+        header_spans.push(Span::styled(
+            " BURN-IN: LIVE ",
+            Style::default().fg(Color::White).bg(Color::Red).add_modifier(Modifier::BOLD),
+        ));
+    } else if app.use_fasta {
+        if let Some(fi) = &app.fasta_info {
+            let short_fa = if fi.label.len() > 14 {
+                format!("{}..", &fi.label[..12])
+            } else {
+                fi.label.clone()
+            };
+            header_spans.push(Span::raw(" "));
+            header_spans.push(Span::styled(
+                format!(" FA:{}({}) ", short_fa, fi.count),
+                Style::default().fg(Color::Black).bg(Color::Green).add_modifier(Modifier::BOLD),
+            ));
+        }
+    }
+    header_spans.extend([
         Span::raw(" | "),
         Span::styled(c0_str, Style::default().fg(Color::LightYellow)),
         Span::raw(" | "),
         Span::styled(c1_str, Style::default().fg(Color::LightMagenta)),
         Span::raw(format!(" | {}", Local::now().format("%H:%M:%S"))),
-    ]))
-    .block(Block::default().borders(Borders::ALL).title(" Tenstorrent Grayskull Computational Origin-of-Life Workbench "));
+    ]);
+    let header = Paragraph::new(Line::from(header_spans))
+        .block(Block::default().borders(Borders::ALL).title(" Tenstorrent Grayskull Computational Origin-of-Life Workbench "));
     f.render_widget(header, root[0]);
 
     // Tabs Bar
@@ -452,7 +744,7 @@ fn draw_ui(f: &mut Frame, app: &App) {
     // Footer Bar
     let footer = Paragraph::new(Line::from(vec![
         Span::styled(" Keys: ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-        Span::raw("Tab/←→ | r Run | e Evo | s Seed | m MC | l DNALen | h Guide | 0-3 Cards | t Temp | d DNA/RNA | q Quit || "),
+        Span::raw("Tab/←→ | r Run | c BurnIn | x Export | f FASTA | e Evo | s Seed | m MC | l Len | h Guide | 0-3 Cards | q Quit || "),
         Span::styled(&app.status_msg, Style::default().fg(Color::LightGreen)),
     ]))
     .block(Block::default().borders(Borders::ALL));
@@ -563,7 +855,7 @@ fn draw_tab_overview(f: &mut Frame, area: Rect, app: &App) {
             Line::from("  Verified Live Dual-Grayskull Peak Metrics:"),
             Line::from("   • 4-mer All-vs-All Homology: 71.2 Mpairs/s (22.9× vs AVX2 CPU)"),
             Line::from("   • Custom RISC-V Kernel #3:   3.28× Fusion Speedup, PCC = 0.999988"),
-            Line::from("   • ASan + UBSan Fuzz Suite:   58/58 PASS (0 Leaks, 0 UB)"),
+            Line::from("   • ASan + UBSan Fuzz Suite:   60/60 PASS (0 Leaks, 0 UB)"),
         ])
         .block(Block::default().borders(Borders::ALL).title(" Live Kernel Benchmark Panel "));
         f.render_widget(hint, right[0]);
@@ -1090,6 +1382,10 @@ fn draw_tab_mc_evo(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_tab_dna_sat(f: &mut Frame, area: Rect, app: &App) {
+    if app.burnin.view_burnin && !app.burnin.history.is_empty() {
+        draw_tab_dna_burnin(f, area, app);
+        return;
+    }
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
@@ -1285,6 +1581,160 @@ fn draw_tab_dna_sat(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
+fn draw_tab_dna_burnin(f: &mut Frame, area: Rect, app: &App) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
+        .split(area);
+    let left = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(7), Constraint::Length(7), Constraint::Min(6)])
+        .split(cols[0]);
+    let right = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(8), Constraint::Min(10)])
+        .split(cols[1]);
+
+    let last = app.burnin.history.last().cloned().unwrap_or_default();
+    let state_lbl = if app.burnin.active { "LIVE" } else { "PAUSED" };
+    let state_col = if app.burnin.active { Color::LightRed } else { Color::Yellow };
+    let summary = vec![
+        Line::from(vec![
+            Span::styled(format!("[{}] ", state_lbl), Style::default().fg(state_col).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("Ham {:.1} | 4-mer {:.1} Mp/s | {:.2} TFLOPS", last.mpairs_ham, last.mpairs_4mer, last.tflops),
+                Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(format!(
+            "Total: {} ticks | {:.3}B pairs | Peak: {:.1} Mp/s ({:.2} TF)",
+            app.burnin.total_ticks,
+            app.burnin.total_pairs as f64 / 1e9,
+            app.burnin.peak_mpairs,
+            app.burnin.peak_tflops
+        )),
+        Line::from(Span::styled(
+            format!(
+                "Load: e150 {:.1}°C/{:.0}W/{:.0}M | e75 {:.1}°C/{:.0}W/{:.0}M | AER={}",
+                last.c0_temp, last.c0_power, last.c0_clk, last.c1_temp, last.c1_power, last.c1_clk, app.burnin.aer_errors
+            ),
+            Style::default().fg(Color::LightCyan),
+        )),
+        Line::from(format!(
+            "Src: {} | L={}nt N={} | 'c' Stop | 'r' Ramp | 'x' Export",
+            if last.source.is_empty() { "synthetic" } else { &last.source },
+            last.dna_len, last.n
+        )),
+    ];
+    f.render_widget(
+        Paragraph::new(summary)
+            .block(Block::default().borders(Borders::ALL).title(" Live Streaming DNA Saturation Burn-In "))
+            .wrap(Wrap { trim: true }),
+        left[0],
+    );
+
+    // Sparkline 1: Rolling DNA Throughput (Mpairs/s)
+    let tp_max = app.burnin.peak_mpairs.max(1.0);
+    let tp_data: Vec<u64> = app
+        .burnin
+        .history
+        .iter()
+        .map(|t| ((t.mpairs_ham.max(t.mpairs_4mer) / tp_max) * 95.0).round() as u64)
+        .collect();
+    f.render_widget(
+        Sparkline::default()
+            .block(Block::default().borders(Borders::ALL).title(format!(
+                " Rolling DNA Throughput (Latest {:.1} | Peak {:.1} Mpairs/s) ",
+                last.mpairs_ham.max(last.mpairs_4mer), tp_max
+            )))
+            .data(&tp_data)
+            .max(100)
+            .style(Style::default().fg(Color::LightGreen)),
+        left[1],
+    );
+
+    // Sparkline 2: Rolling Combined Silicon Power (W)
+    let pw_max = app.burnin.peak_power_w.max(80.0);
+    let pw_data: Vec<u64> = app
+        .burnin
+        .history
+        .iter()
+        .map(|t| ((t.power_w / pw_max) * 95.0).round() as u64)
+        .collect();
+    f.render_widget(
+        Sparkline::default()
+            .block(Block::default().borders(Borders::ALL).title(format!(
+                " Rolling Silicon Power (Latest {:.0}W | Peak {:.0}W | {:.1} Mp/s/W) ",
+                last.power_w, app.burnin.peak_power_w, last.mpairs_w
+            )))
+            .data(&pw_data)
+            .max(100)
+            .style(Style::default().fg(Color::Yellow)),
+        left[2],
+    );
+
+    // Sparkline 3: Rolling Peak Die Temperature (°C)
+    let temp_data: Vec<u64> = app
+        .burnin
+        .history
+        .iter()
+        .map(|t| ((t.c0_temp.max(t.c1_temp) / 85.0) * 100.0).clamp(1.0, 100.0).round() as u64)
+        .collect();
+    f.render_widget(
+        Sparkline::default()
+            .block(Block::default().borders(Borders::ALL).title(format!(
+                " Peak Die Temp (e150 {:.1}°C | e75 {:.1}°C | Max {:.1}°C) ",
+                last.c0_temp, last.c1_temp, app.burnin.max_temp_c
+            )))
+            .data(&temp_data)
+            .max(100)
+            .style(Style::default().fg(Color::LightMagenta)),
+        right[0],
+    );
+
+    // Rolling Tick History Table (last 10 ticks)
+    let total_len = app.burnin.history.len();
+    let start_idx = total_len.saturating_sub(10);
+    let base_tick = app.burnin.total_ticks.saturating_sub(total_len as u64);
+    let rows_tbl: Vec<Row> = app
+        .burnin
+        .history
+        .iter()
+        .enumerate()
+        .skip(start_idx)
+        .rev()
+        .map(|(i, t)| {
+            Row::new(vec![
+                Cell::from(format!("#{}", base_tick + i as u64 + 1)),
+                Cell::from(format!("{:.0}", t.mpairs_4mer)),
+                Cell::from(format!("{:.0}", t.mpairs_ham)),
+                Cell::from(format!("{:.2}", t.tflops)),
+                Cell::from(format!("{:.0}W", t.power_w)),
+                Cell::from(format!("{:.0}/{:.0}°C", t.c0_temp, t.c1_temp)),
+                Cell::from(format!("{}", t.aer)),
+            ])
+        })
+        .collect();
+    let tbl = Table::new(
+        rows_tbl,
+        [
+            Constraint::Length(5),
+            Constraint::Length(9),
+            Constraint::Length(9),
+            Constraint::Length(7),
+            Constraint::Length(6),
+            Constraint::Length(11),
+            Constraint::Length(4),
+        ],
+    )
+    .header(
+        Row::new(vec!["Tick", "4m Mp/s", "Hm Mp/s", "TFLOPS", "Power", "e150/e75", "AER"])
+            .style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+    )
+    .block(Block::default().borders(Borders::ALL).title(" Live Burn-In Telemetry Log (Latest 10 Ticks) "));
+    f.render_widget(tbl, right[1]);
+}
+
 fn buffer_to_text(buf: &ratatui::buffer::Buffer) -> String {
     let mut out = String::new();
     for y in 0..buf.area.height {
@@ -1304,7 +1754,7 @@ fn run_headless_check(app: &mut App, dump_preview: bool) -> Result<()> {
         app.tab = idx;
         terminal.draw(|f| draw_ui(f, app))?;
         let text = buffer_to_text(terminal.backend().buffer());
-        assert!(text.contains("tt-abiogenesis v2.1"), "Header missing on tab {}", idx);
+        assert!(text.contains("tt-abiogenesis v2.2"), "Header missing on tab {}", idx);
         assert!(text.contains("Plain-English Guide"), "Plain-English guide missing on tab {}", idx);
         assert!(text.contains("What this tab is doing:"), "Lay explanation text missing on tab {}", idx);
         if dump_preview && (idx == 0 || idx == 7) {
@@ -1312,8 +1762,22 @@ fn run_headless_check(app: &mut App, dump_preview: bool) -> Result<()> {
             println!("{}", text);
         }
     }
+    // Also verify Tab 8 Live Streaming Burn-In sparklines view renders cleanly
+    app.tab = 7;
+    app.burnin.view_burnin = true;
+    app.burnin.active = true;
+    terminal.draw(|f| draw_ui(f, app))?;
+    let burnin_text = buffer_to_text(terminal.backend().buffer());
+    assert!(burnin_text.contains("BURN-IN: LIVE"), "Burn-In header badge missing");
+    assert!(burnin_text.contains("Rolling DNA Throughput"), "Burn-In throughput sparkline missing");
+    if dump_preview {
+        println!("=== Ratatui Headless Render Preview: Tab 8 Live Burn-In Mode ===");
+        println!("{}", burnin_text);
+    }
+    app.burnin.active = false;
+    app.burnin.view_burnin = false;
     println!(
-        "Ratatui --check-render PASSED across all {} tabs (140x40 TestBackend) | backend={}",
+        "Ratatui --check-render PASSED across all {} tabs + Burn-In view (140x40 TestBackend) | backend={}",
         TAB_TITLES.len(),
         app.engine.describe()
     );
@@ -1322,7 +1786,7 @@ fn run_headless_check(app: &mut App, dump_preview: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let mut app = App::new(!args.cpu_only, &args.kernels)?;
+    let mut app = App::new(!args.cpu_only, &args.kernels, args.fasta.as_deref(), &args.export_dir)?;
 
     if args.check_render {
         return run_headless_check(&mut app, args.dump_preview);
@@ -1345,12 +1809,17 @@ fn main() -> Result<()> {
     let loop_res: Result<()> = (|| {
         loop {
             terminal.draw(|f| draw_ui(f, &app))?;
-            let timeout = tick_rate.saturating_sub(last_tick.elapsed());
+            let timeout = if app.burnin.active && app.tab == 7 {
+                Duration::from_millis(30)
+            } else {
+                tick_rate.saturating_sub(last_tick.elapsed())
+            };
             if event::poll(timeout)? {
                 if let Event::Key(key) = event::read()? {
                     if key.kind != KeyEventKind::Press {
                         continue;
                     }
+                    let prev_tab = app.tab;
                     match key.code {
                         KeyCode::Char('q') | KeyCode::Esc => break,
                         KeyCode::Tab | KeyCode::Right => app.tab = (app.tab + 1) % TAB_TITLES.len(),
@@ -1369,10 +1838,20 @@ fn main() -> Result<()> {
                         KeyCode::Char('1') => app.set_mode(1),
                         KeyCode::Char('2') => app.set_mode(2),
                         KeyCode::Char('3') => app.set_mode(3),
+                        KeyCode::Char('c') => app.toggle_burnin(),
+                        KeyCode::Char('f') => app.toggle_fasta_source(),
+                        KeyCode::Char('x') => match app.export_active_tab() {
+                            Ok((jp, cp)) => {
+                                app.status_msg = format!("Exported -> {} & {}", jp, cp);
+                            }
+                            Err(e) => {
+                                app.status_msg = format!("Export error: {}", e);
+                            }
+                        },
                         KeyCode::Char('l') => {
                             app.dna_len_idx = (app.dna_len_idx + 1) % DNA_LEN_PRESETS.len();
                             app.status_msg = format!(
-                                "DNA saturation strand length -> {} nt (press 'r' on Tab 8 to run)",
+                                "DNA saturation strand length -> {} nt (press 'r' or 'c' on Tab 8)",
                                 DNA_LEN_PRESETS[app.dna_len_idx]
                             );
                         }
@@ -1408,9 +1887,23 @@ fn main() -> Result<()> {
                         KeyCode::Char('r') | KeyCode::Enter => app.run_current_tab(),
                         _ => {}
                     }
+                    // Auto-pause live burn-in when switching away from Tab 8
+                    if prev_tab == 7 && app.tab != 7 && app.burnin.active {
+                        app.burnin.active = false;
+                        app.status_msg = "Auto-paused DNA Burn-In on tab switch (press F8 then 'c' to resume)".to_string();
+                    }
                 }
             }
-            if last_tick.elapsed() >= tick_rate {
+            if app.burnin.active && app.tab == 7 {
+                match app.step_burnin(false) {
+                    Ok(m) => app.status_msg = m,
+                    Err(e) => {
+                        app.burnin.active = false;
+                        app.status_msg = format!("Burn-In stopped: {}", e);
+                    }
+                }
+                last_tick = Instant::now();
+            } else if last_tick.elapsed() >= tick_rate {
                 app.refresh_telemetry();
                 last_tick = Instant::now();
             }
@@ -1429,10 +1922,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_headless_all_six_tabs_render() {
-        let mut app = App::new(false, "kernels").expect("CPU engine init");
-        run_headless_check(&mut app, false).expect("All 6 Ratatui tabs render cleanly");
+    fn test_headless_all_eight_tabs_burnin_fasta_and_export() {
+        let tmp_dir = std::env::temp_dir().join("tt_abio_tui_test_v22");
+        let _ = fs::create_dir_all(&tmp_dir);
+        let fa_path = tmp_dir.join("sample_dna.fasta");
+        fs::write(
+            &fa_path,
+            ">seq_a\nGCGCGCAAAAGCGCGCGCTAGCTAGCTAGCGCGCGCAAAAGCGCGCGC\n>seq_b\nGCGCGCAAAAGCGCGCGCTAGCTAGCTAGCGCGCGCAAAAGCGCGCGC\n>seq_c\nATGCGATCGTAGCTAGCTAGCGCTAGCTAGCTAGCATGCGCGTACGTA\n",
+        )
+        .expect("write sample FASTA");
+
+        let export_dir = tmp_dir.join("exports");
+        let mut app = App::new(
+            false,
+            "kernels",
+            Some(fa_path.to_str().unwrap()),
+            export_dir.to_str().unwrap(),
+        )
+        .expect("CPU engine init with FASTA");
+        assert!(app.use_fasta, "FASTA should be active after --fasta load");
+        assert_eq!(app.fasta_info.as_ref().unwrap().count, 3);
+
+        run_headless_check(&mut app, false).expect("All 8 Ratatui tabs + Burn-In render cleanly");
         assert!(app.fold_rep.is_some());
+        assert_eq!(app.fold_rep.as_ref().unwrap().results[0].id, "seq_a");
         assert!(app.nn_rep.is_some());
         assert!(app.qs_rep.is_some());
         assert!(app.raf_rep.is_some());
@@ -1442,5 +1955,22 @@ mod tests {
         assert!(app.mc_rep.is_some());
         assert!(app.evo_rep.is_some());
         assert!(app.sat_rep.is_some());
+        assert!(app.sat_rep.as_ref().unwrap().source.starts_with("fasta:"));
+        assert!(app.burnin.total_ticks >= 2);
+
+        // Verify 'x' snapshot export produces valid non-empty JSON & CSV for every tab
+        for idx in 0..TAB_TITLES.len() {
+            app.tab = idx;
+            let (jp, cp) = app.export_active_tab().expect("export tab snapshot");
+            let jtxt = fs::read_to_string(&jp).expect("read exported json");
+            let ctxt = fs::read_to_string(&cp).expect("read exported csv");
+            assert!(jtxt.starts_with('{') && jtxt.len() > 20, "JSON invalid on tab {}", idx);
+            assert!(ctxt.contains(',') && ctxt.lines().count() >= 1, "CSV invalid on tab {}", idx);
+        }
+
+        // Toggle FASTA off and verify
+        app.toggle_fasta_source();
+        assert!(!app.use_fasta);
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

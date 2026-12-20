@@ -7,13 +7,13 @@
 [![Hardware: Dual Tenstorrent Grayskull](https://img.shields.io/badge/Hardware-Dual%20Grayskull%20e150%20%2B%20e75%20(196%20Cores)-f78166?style=for-the-badge)](diagrams/02_dual_grayskull_sharding.png)
 [![C++20 + RISC-V Tensix](https://img.shields.io/badge/Stack-C%2B%2B20%20%2B%20Bare--Metal%20RISC--V%20Tensix-58a6ff?style=for-the-badge)](diagrams/03_riscv_tensix_l1_kernels.png)
 [![Verified Parity](https://img.shields.io/badge/Silicon%20PCC-0.9982%20--%201.0000-3fb950?style=for-the-badge)](plots/01_riscv_kernel_fusion_speedup.png)
-[![ASan + UBSan](https://img.shields.io/badge/ASan%20%2B%20UBSan-58%2F58%20PASS%20(0%20Leaks)-bc8cff?style=for-the-badge)](diagrams/05_verification_adversarial_loop.png)
+[![ASan + UBSan](https://img.shields.io/badge/ASan%20%2B%20UBSan-60%2F60%20PASS%20(0%20Leaks)-bc8cff?style=for-the-badge)](diagrams/05_verification_adversarial_loop.png)
 [![Ratatui TUI](https://img.shields.io/badge/TUI-Ratatui%200.30.2%20%2B%20C99%20FFI-39c5cf?style=for-the-badge)](diagrams/06_ten_paper_ratatui_architecture.png)
 [![License: MIT](https://img.shields.io/badge/License-MIT-d29922?style=for-the-badge)](LICENSE)
 
-**`tt-abiogenesis` v2.1** is a polyglot (**C++20 + Bare-Metal RISC-V Tensix + C99 FFI + Rust Ratatui TUI**) computational origin-of-life (abiogenesis) research platform engineered for **Dual Tenstorrent Grayskull ASICs** (**Grayskull e150: 108 RISC-V Tensix cores** + **Grayskull e75: 88 RISC-V Tensix cores** = **196 Tensix cores, 196 MB on-chip L1 SRAM, 16 GB LPDDR4**), synthesizing best-of-breed algorithms from **10 landmark peer-reviewed papers** in computational abiogenesis and RNA biophysics.
+**`tt-abiogenesis` v2.2** is a polyglot (**C++20 + Bare-Metal RISC-V Tensix + C99 FFI + Rust Ratatui TUI**) computational origin-of-life (abiogenesis) research platform engineered for **Dual Tenstorrent Grayskull ASICs** (**Grayskull e150: 108 RISC-V Tensix cores** + **Grayskull e75: 88 RISC-V Tensix cores** = **196 Tensix cores, 196 MB on-chip L1 SRAM, 16 GB LPDDR4**), synthesizing best-of-breed algorithms from **10 landmark peer-reviewed papers** in computational abiogenesis and RNA biophysics.
 
-By recasting six foundational mathematical models of prebiotic DNA/RNA chemistry and evolution—plus **per-experiment Evolutionary Search, OS-entropy Randomization, Dual-Grayskull Monte-Carlo Ensembles, and a live DNA Saturation Throughput Profiler**—into **32×32 BFLOAT16 tile matrix multiplications (HiFi4)** and **four custom bare-metal RISC-V Tensix L1 SRAM fused kernels**, `tt-abiogenesis` achieves up to **8,597 Million DNA pairs/sec (`8.81 TFLOPS`, `550.2 Gbp-pairs/sec`, `119.4 Mpairs/s/W`) at Dual-Grayskull saturation** (`3,828 Mpairs/s` / **`629.7×` AVX2 CPU** on fused 4-mer Homology + L1 Filter; `45.5 kStrands/s` on DNA BP-Fold), **3.28× single-pass L1 kernel fusion speedups** with **0.999951–1.000000 Pearson correlation (PCC)** against FP32 CPU references, **58/58 ASan+UBSan adversarial tests**, live **8-tab Ratatui terminal dashboards** driven directly by physical dual-Grayskull silicon, and **zero PCIe AER hardware errors**.
+By recasting six foundational mathematical models of prebiotic DNA/RNA chemistry and evolution—plus **per-experiment Evolutionary Search, OS-entropy Randomization, Dual-Grayskull Monte-Carlo Ensembles, and a live DNA Saturation & Streaming Burn-In Profiler**—into **32×32 BFLOAT16 tile matrix multiplications (HiFi4)** and **four custom bare-metal RISC-V Tensix L1 SRAM fused kernels**, `tt-abiogenesis` achieves up to **8,597 Million DNA pairs/sec (`8.81 TFLOPS`, `550.2 Gbp-pairs/sec`, `119.4 Mpairs/s/W`) at Dual-Grayskull saturation** (`3,828 Mpairs/s` / **`629.7×` AVX2 CPU** on fused 4-mer Homology + L1 Filter; `45.5 kStrands/s` on DNA BP-Fold), **3.28× single-pass L1 kernel fusion speedups** with **0.999951–1.000000 Pearson correlation (PCC)** against FP32 CPU references, **60/60 ASan+UBSan adversarial tests**, live **8-tab Ratatui terminal dashboards** (with real-world `--fasta` import, continuous Burn-In sparklines, and one-key JSON/CSV snapshot export) driven directly by physical dual-Grayskull silicon, and **zero PCIe AER hardware errors**.
 
 ---
 
@@ -219,12 +219,14 @@ Driving both physical Grayskull ASICs with pipelined back-to-back Dual-CQ waves 
 
 ## 7. Interactive Ratatui Rust TUI Workbench (`tt-abio-tui`)
 
-`tt-abiogenesis` v2.1 ships a compiled, zero-subprocess-overhead **Ratatui (`0.30.2`) + Crossterm (`0.29`)** terminal research dashboard linked directly to `lib/libtt_abio_capi.so` (CPU) or `lib/libtt_abio_capi_tt.so` (**Live Dual Tenstorrent Grayskull 196-core silicon**)!
+`tt-abiogenesis` v2.2 ships a compiled, zero-subprocess-overhead **Ratatui (`0.30.2`) + Crossterm (`0.29`)** terminal research dashboard linked directly to `lib/libtt_abio_capi.so` (CPU) or `lib/libtt_abio_capi_tt.so` (**Live Dual Tenstorrent Grayskull 196-core silicon**)!
 
 ### Features & Interactive Controls
 - **Built-In Plain-English Guide on Every Tab:** Each of the 8 tabs opens with a live **"Plain-English Guide: What This Tab Is Doing"** banner explaining the origin-of-life experiment and what the metrics mean without jargon (press `h` or `?` anytime to hide/show it for extra chart height).
-- **Live Dual-Grayskull Telemetry Header:** Polls lock-free sysfs telemetry for Card 0 (e150) & Card 1 (e75) every 500 ms (Temperature, Power, AICLK, Voltage, Current, PCIe AER = 0) alongside active mode and seed badges (`SEED: FIXED` vs `SEED: RANDOM`).
-- **One-Key Randomization, Evolutionary Search, Monte-Carlo & DNA Saturation:** Press **`s`** to toggle reproducible fixed seeds vs. fresh OS-entropy random seeds; press **`e`** on any experiment tab to launch Evolutionary Search; press **`m`** to cycle all 7 Monte-Carlo/Evo targets on Tab 7; press **`F8`** + **`r`** to saturate both Grayskull cards on live DNA workloads (press **`l`** to cycle 64/96/128 nt DNA length)!
+- **Live Streaming DNA Burn-In Mode (`c` on Tab 8):** Holds both Grayskull cards at sustained DNA saturation using DRAM-resident zero-upload ticks, rendering live rolling **Throughput (`Mpairs/s`)**, **Silicon Power (`W`)**, and **Peak Die Temp (`°C`)** sparklines alongside a live telemetry log (auto-pauses cleanly on tab switch).
+- **Real-World FASTA Import (`--fasta <path>` + `f` toggle):** Load any DNA/RNA FASTA file directly into **Tabs 2 (Fold/NN), 5 (Homology), and 8 (DNA Saturation & Burn-In)**; press **`f`** anytime to toggle between your imported FASTA and synthetic prebiotic pools.
+- **One-Key Active Tab Snapshot Export (`x`):** Exports the currently displayed tab's live data as both timestamped **`.json`** and **`.csv`** snapshots into `data/snapshots/` (or `--export-dir <dir>`).
+- **One-Key Randomization, Evolutionary Search & Monte-Carlo:** Press **`s`** to toggle reproducible fixed seeds vs. fresh OS-entropy random seeds; press **`e`** on any experiment tab to launch Evolutionary Search; press **`m`** to cycle all 7 Monte-Carlo/Evo targets on Tab 7; press **`l`** to cycle 64/96/128 nt DNA length!
 - **Zero-Restart Hardware Switching:** Press `0` (CPU FP32), `1` (Card 0 e150 108c), `2` (Card 1 e75 88c), or `3` (Dual 196c 58/42) on the fly!
 
 ### Plain-English Guide: What Each of the 8 TUI Tabs Is Doing
@@ -245,10 +247,11 @@ Driving both physical Grayskull ASICs with pipelined back-to-back Dual-CQ waves 
 # Build & launch Portable CPU Ratatui TUI
 make tui && ./bin/tt-abio-tui
 
-# Build & launch Live Dual-Grayskull 196-Core Ratatui TUI
-make tui-tt && ARCH_NAME=grayskull TT_METAL_HOME=/path/to/tt-metal ./bin/tt-abio-tui-tt
+# Build & launch Live Dual-Grayskull 196-Core Ratatui TUI (optional real-world --fasta import & snapshot dir)
+make tui-tt && ARCH_NAME=grayskull TT_METAL_HOME=/path/to/tt-metal \
+  ./bin/tt-abio-tui-tt --fasta data/hydrothermal_dna_512.fasta --export-dir data/snapshots
 
-# Headless 8-tab render verification via Ratatui TestBackend (140x40)
+# Headless 8-tab + Burn-In render verification via Ratatui TestBackend (140x40)
 ./bin/tt-abio-tui --cpu-only --check-render --dump-preview
 ARCH_NAME=grayskull TT_METAL_HOME=/path/to/tt-metal ./bin/tt-abio-tui-tt --check-render
 ```
@@ -295,7 +298,7 @@ Following initial implementation, `tt-abiogenesis` underwent a dedicated **Adver
 # 1. Portable standalone CPU build
 make cpu
 
-# 2. Run 58-test ASan + UBSan adversarial fuzzing suite + CPU biophysical audit + Rust tests
+# 2. Run 60-test ASan + UBSan adversarial fuzzing suite + CPU biophysical audit + Rust tests
 make test
 
 # 3. Dual Tenstorrent Grayskull hardware build (C++20 + 12 RISC-V Tensix kernels)
@@ -375,7 +378,7 @@ tt-abiogenesis/
 │   ├── Cargo.toml                  # Rust workspace
 │   └── crates/tt-abio-tui/         # Ratatui 0.30.2 + Crossterm 0.29 8-tab interactive TUI + TestBackend CI
 ├── tests/
-│   └── test_suite.cpp              # 58-test ASan/UBSan adversarial fuzzing, evo-search, MC & DNA sat suite
+│   └── test_suite.cpp              # 60-test ASan/UBSan adversarial fuzzing, evo-search, MC, Burn-In & DNA sat suite
 ├── scripts/
 │   ├── generate_diagrams.py        # Offline renderer for 6 Mermaid (.mmd) & dark-theme PNG diagrams
 │   └── generate_plots.py           # Empirical scientific & hardware scaling plot generator (8 PNGs)

@@ -21,6 +21,9 @@ using namespace abio;
 
 struct AbioEngineHandle {
     TTAbioBackend backend;
+    std::vector<SequenceRecord> fasta_seqs;
+    std::string fasta_label;
+    bool use_fasta = false;
 };
 
 namespace {
@@ -125,6 +128,14 @@ int32_t abio_run_fold_json(AbioEngineHandle* h, const char* seq_or_empty, uint32
         std::vector<SequenceRecord> seqs;
         if (seq_or_empty && seq_or_empty[0]) {
             seqs.push_back(make_sequence_from_str("custom_seq", seq_or_empty, kind));
+        } else if (h->use_fasta && !h->fasta_seqs.empty()) {
+            size_t lim = std::min<size_t>(h->fasta_seqs.size(), std::clamp<uint32_t>(count, 1, 256));
+            seqs.reserve(lim);
+            for (size_t i = 0; i < lim; ++i) {
+                auto rec = h->fasta_seqs[i];
+                if (rec.bases.size() > 128) rec.bases.resize(128);
+                seqs.push_back(std::move(rec));
+            }
         } else {
             count = std::clamp<uint32_t>(count, 1, 256);
             len   = std::clamp<uint32_t>(len, 16, 128);
@@ -260,7 +271,14 @@ int32_t abio_run_homology_json(AbioEngineHandle* h, uint32_t count, uint32_t len
         count = std::clamp<uint32_t>(count, 32, 2048);
         len   = std::clamp<uint32_t>(len, 24, 128);
         if (k != 3 && k != 4) k = 4;
-        auto seqs = generate_prebiotic_pool(count, len, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::RNA, resolve_seed(seed));
+        std::vector<SequenceRecord> seqs;
+        if (h->use_fasta && h->fasta_seqs.size() >= 2) {
+            size_t lim = std::min<size_t>(h->fasta_seqs.size(), 2048);
+            seqs.assign(h->fasta_seqs.begin(), h->fasta_seqs.begin() + lim);
+            count = static_cast<uint32_t>(seqs.size());
+        } else {
+            seqs = generate_prebiotic_pool(count, len, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::RNA, resolve_seed(seed));
+        }
         DualRunTelemetry tel;
         auto r = h->backend.run_homology_search(seqs, k, tau, 10, &tel);
         double pairs_m = (static_cast<double>(count) * (count - 1) * 0.5) / 1e6;
@@ -334,11 +352,17 @@ int32_t abio_run_neutral_net_json(AbioEngineHandle* h, const char* seq_or_empty,
         neighbors = std::clamp<uint32_t>(neighbors, 16, 256);
         len       = std::clamp<uint32_t>(len, 16, 64);
         uint64_t eff_seed = resolve_seed(seed);
-        SequenceRecord focal = (seq_or_empty && seq_or_empty[0])
-            ? make_sequence_from_str("focal_custom", seq_or_empty, PolymerKind::RNA)
-            : ((seed == 1994ULL)
+        SequenceRecord focal;
+        if (seq_or_empty && seq_or_empty[0]) {
+            focal = make_sequence_from_str("focal_custom", seq_or_empty, PolymerKind::RNA);
+        } else if (h->use_fasta && !h->fasta_seqs.empty()) {
+            focal = h->fasta_seqs[0];
+            if (focal.bases.size() > 64) focal.bases.resize(64);
+        } else {
+            focal = (seed == 1994ULL)
                 ? make_sequence_from_str("proto_ribo_hairpin", "GGCCGCGAUUGCGGCCAAAAGGCCGCGAUUGCGGCCAAAG", PolymerKind::RNA)
-                : generate_prebiotic_pool(1, len, PrebioticPoolType::ProtoRibozymePool, PolymerKind::RNA, eff_seed)[0]);
+                : generate_prebiotic_pool(1, len, PrebioticPoolType::ProtoRibozymePool, PolymerKind::RNA, eff_seed)[0];
+        }
         DualRunTelemetry tel;
         auto r = h->backend.run_neutral_network(focal, temp_k, neighbors, eff_seed, &tel);
 
@@ -430,10 +454,13 @@ int32_t abio_run_dna_saturation_json(AbioEngineHandle* h, uint32_t dna_length, u
                                      int32_t quick, char* out, uint32_t cap) {
     if (!h) return -1;
     try {
-        auto r = h->backend.run_dna_saturation(dna_length, burst_iters, quick != 0);
+        const std::vector<SequenceRecord>* custom = (h->use_fasta && !h->fasta_seqs.empty()) ? &h->fasta_seqs : nullptr;
+        std::string src = custom ? ("fasta:" + h->fasta_label) : "synthetic";
+        auto r = h->backend.run_dna_saturation(dna_length, burst_iters, quick != 0, custom, src);
         std::ostringstream os;
         os << std::fixed << std::setprecision(4);
         os << "{\"backend\":\"" << jesc(r.backend_name)
+           << "\",\"source\":\"" << jesc(r.source_label)
            << "\",\"dna_len\":" << r.dna_length << ",\"iters\":" << r.burst_iters
            << ",\"total_ms\":" << r.total_ms << ",\"peak_mpairs\":" << r.peak_mpairs_per_sec
            << ",\"peak_gbp\":" << r.peak_gbp_pairs_per_sec << ",\"peak_tflops\":" << r.peak_tflops
@@ -477,6 +504,75 @@ int32_t abio_run_dna_saturation_json(AbioEngineHandle* h, uint32_t dna_length, u
     } catch (const std::exception& e) {
         return write_buf(std::string("{\"error\":\"") + jesc(e.what()) + "\"}", out, cap);
     }
+}
+
+int32_t abio_run_dna_burnin_tick_json(AbioEngineHandle* h, uint32_t dna_length, uint32_t batch_n,
+                                      uint32_t burst_iters, char* out, uint32_t cap) {
+    if (!h) return -1;
+    try {
+        const std::vector<SequenceRecord>* custom = (h->use_fasta && !h->fasta_seqs.empty()) ? &h->fasta_seqs : nullptr;
+        std::string src = custom ? ("fasta:" + h->fasta_label) : "synthetic";
+        auto t = h->backend.run_dna_burnin_tick(dna_length, batch_n, burst_iters, custom, src);
+        std::ostringstream os;
+        os << std::fixed << std::setprecision(4);
+        os << "{\"backend\":\"" << jesc(t.backend_name) << "\",\"source\":\"" << jesc(t.source_label)
+           << "\",\"n\":" << t.batch_n << ",\"dna_len\":" << t.dna_length << ",\"iters\":" << t.burst_iters
+           << ",\"pairs\":" << t.pairs_processed << ",\"ms\":" << t.elapsed_ms
+           << ",\"mpairs_4mer\":" << t.mpairs_4mer_s << ",\"mpairs_ham\":" << t.mpairs_hamming_s
+           << ",\"gbp\":" << t.gbp_pairs_s << ",\"tflops\":" << t.tflops
+           << ",\"c0_temp\":" << t.card0_temp_c << ",\"c0_power\":" << t.card0_power_w << ",\"c0_clk\":" << t.card0_aiclk_mhz
+           << ",\"c1_temp\":" << t.card1_temp_c << ",\"c1_power\":" << t.card1_power_w << ",\"c1_clk\":" << t.card1_aiclk_mhz
+           << ",\"power_w\":" << t.total_power_w << ",\"mpairs_w\":" << t.mpairs_per_watt
+           << ",\"aer\":" << t.aer_errors << "}";
+        return write_buf(os.str(), out, cap);
+    } catch (const std::exception& e) {
+        return write_buf(std::string("{\"error\":\"") + jesc(e.what()) + "\"}", out, cap);
+    }
+}
+
+int32_t abio_load_fasta_file(AbioEngineHandle* h, const char* fasta_path, char* out, uint32_t cap) {
+    if (!h || !fasta_path || !fasta_path[0]) return -1;
+    try {
+        std::string path(fasta_path);
+        auto seqs = load_fasta_file(path);
+        if (seqs.empty()) {
+            return write_buf("{\"loaded\":false,\"error\":\"No valid DNA/RNA sequences found in FASTA\"}", out, cap);
+        }
+        size_t pos = path.find_last_of("/\\");
+        std::string base = (pos == std::string::npos) ? path : path.substr(pos + 1);
+        uint32_t min_l = UINT32_MAX, max_l = 0;
+        double sum_l = 0.0, sum_gc = 0.0;
+        uint32_t dna_cnt = 0;
+        for (const auto& s : seqs) {
+            uint32_t l = static_cast<uint32_t>(s.bases.size());
+            min_l = std::min(min_l, l);
+            max_l = std::max(max_l, l);
+            sum_l += l;
+            sum_gc += s.gc_content();
+            if (s.kind == PolymerKind::DNA) dna_cnt++;
+        }
+        h->fasta_seqs = std::move(seqs);
+        h->fasta_label = base;
+        h->use_fasta = true;
+
+        std::ostringstream os;
+        os << std::fixed << std::setprecision(4);
+        os << "{\"loaded\":true,\"path\":\"" << jesc(path) << "\",\"label\":\"" << jesc(base)
+           << "\",\"count\":" << h->fasta_seqs.size()
+           << ",\"min_len\":" << min_l << ",\"max_len\":" << max_l
+           << ",\"mean_len\":" << (sum_l / h->fasta_seqs.size())
+           << ",\"mean_gc\":" << (sum_gc / h->fasta_seqs.size())
+           << ",\"is_dna\":" << (dna_cnt * 2 >= h->fasta_seqs.size() ? "true" : "false") << "}";
+        return write_buf(os.str(), out, cap);
+    } catch (const std::exception& e) {
+        return write_buf(std::string("{\"loaded\":false,\"error\":\"") + jesc(e.what()) + "\"}", out, cap);
+    }
+}
+
+int32_t abio_set_use_fasta(AbioEngineHandle* h, int32_t enable) {
+    if (!h) return 0;
+    h->use_fasta = (enable != 0) && !h->fasta_seqs.empty();
+    return h->use_fasta ? 1 : 0;
 }
 
 int32_t abio_bench_kernels_json(AbioEngineHandle* h, uint32_t rows, uint32_t cols,

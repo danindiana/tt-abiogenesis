@@ -2160,12 +2160,43 @@ inline MonteCarloReport run_monte_carlo_cpu(
 }
 
 // ============================================================================
-// MODULE 8 (CPU): DNA Throughput Saturation Reference Benchmark
+// MODULE 8 (CPU): DNA Throughput Saturation & Live Burn-In Reference Engine
 // ============================================================================
+inline std::vector<SequenceRecord> build_dna_sat_pool(
+    uint32_t N,
+    uint32_t dna_length,
+    uint64_t seed,
+    const std::vector<SequenceRecord>* custom_pool = nullptr)
+{
+    if (!custom_pool || custom_pool->empty()) {
+        return generate_prebiotic_pool(N, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, seed);
+    }
+    std::vector<SequenceRecord> out;
+    out.reserve(N);
+    const size_t M = custom_pool->size();
+    for (uint32_t i = 0; i < N; ++i) {
+        const auto& src = (*custom_pool)[i % M];
+        SequenceRecord rec;
+        rec.id = src.id;
+        rec.kind = PolymerKind::DNA;
+        rec.bases.resize(dna_length);
+        if (src.bases.empty()) {
+            for (uint32_t j = 0; j < dna_length; ++j) rec.bases[j] = static_cast<uint8_t>((i + j) & 3u);
+        } else {
+            size_t sl = src.bases.size();
+            for (uint32_t j = 0; j < dna_length; ++j) rec.bases[j] = src.bases[j % sl];
+        }
+        out.push_back(std::move(rec));
+    }
+    return out;
+}
+
 inline DnaSaturationReport run_dna_saturation_cpu(
     uint32_t dna_length = 64,
     uint32_t burst_iters = 2,
-    bool quick = false)
+    bool quick = false,
+    const std::vector<SequenceRecord>* custom_pool = nullptr,
+    const std::string& source_label = "synthetic")
 {
     auto t0_all = std::chrono::steady_clock::now();
     dna_length  = std::clamp<uint32_t>(dna_length, 32, 128);
@@ -2173,6 +2204,7 @@ inline DnaSaturationReport run_dna_saturation_cpu(
 
     DnaSaturationReport rep;
     rep.backend_name = "cpu_fp32";
+    rep.source_label = source_label;
     rep.dna_length   = dna_length;
     rep.burst_iters  = burst_iters;
 
@@ -2185,7 +2217,7 @@ inline DnaSaturationReport run_dna_saturation_cpu(
     uint32_t best_n = 0;
 
     for (uint32_t N : ramp_ns) {
-        auto pool = generate_prebiotic_pool(N, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 2026 + N);
+        auto pool = build_dna_sat_pool(N, dna_length, 2026 + N, custom_pool);
         uint32_t N_pad = 0, D_pad = 0;
         auto X = encode_kmer_spectrum_matrix(pool, 4, N_pad, D_pad);
         std::vector<float> S(static_cast<size_t>(N) * N, 0.0f);
@@ -2221,7 +2253,7 @@ inline DnaSaturationReport run_dna_saturation_cpu(
     // Workload B: DNA Contact-Map + Boltzmann CPU rate
     {
         uint32_t B = quick ? 32 : 64;
-        auto pool = generate_prebiotic_pool(B, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 7771);
+        auto pool = build_dna_sat_pool(B, dna_length, 7771, custom_pool);
         auto t0 = std::chrono::steady_clock::now();
         double acc = 0.0;
         for (const auto& s : pool) {
@@ -2244,7 +2276,7 @@ inline DnaSaturationReport run_dna_saturation_cpu(
     // Workload C: DNA 1-Hot Exact Hamming CPU rate
     {
         uint32_t N = quick ? 256 : 512;
-        auto pool = generate_prebiotic_pool(N, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 8881);
+        auto pool = build_dna_sat_pool(N, dna_length, 8881, custom_pool);
         uint32_t N_pad = 0, D_pad = 0;
         auto H = encode_batch_onehot_flat(pool, dna_length, N_pad, D_pad);
         auto t0 = std::chrono::steady_clock::now();
@@ -2276,6 +2308,56 @@ inline DnaSaturationReport run_dna_saturation_cpu(
     rep.devices.push_back({"CPU FP32", 1, best_mpairs, best_gbp, best_gflops, 0.0, 0.0, 0.0, 1.0});
     rep.total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0_all).count();
     return rep;
+}
+
+inline DnaBurnInTick run_dna_burnin_tick_cpu(
+    uint32_t dna_length = 64,
+    uint32_t batch_n = 256,
+    uint32_t burst_iters = 2,
+    const std::vector<SequenceRecord>* custom_pool = nullptr,
+    const std::string& source_label = "synthetic")
+{
+    dna_length  = std::clamp<uint32_t>(dna_length, 32, 128);
+    batch_n     = std::clamp<uint32_t>(batch_n, 64, 512);
+    burst_iters = std::clamp<uint32_t>(burst_iters, 1, 8);
+
+    DnaBurnInTick tick;
+    tick.backend_name = "cpu_fp32";
+    tick.source_label = source_label;
+    tick.batch_n      = batch_n;
+    tick.dna_length   = dna_length;
+    tick.burst_iters  = burst_iters;
+
+    auto pool = build_dna_sat_pool(batch_n, dna_length, 9901, custom_pool);
+    uint32_t N_pad = 0, D_pad = 0;
+    auto X = encode_kmer_spectrum_matrix(pool, 4, N_pad, D_pad);
+    const uint32_t D4 = 256;
+
+    auto t0 = std::chrono::steady_clock::now();
+    float sink = 0.0f;
+    for (uint32_t it = 0; it < burst_iters; ++it) {
+        for (uint32_t i = 0; i < batch_n; ++i) {
+            const float* xi = &X[static_cast<size_t>(i) * D_pad];
+            for (uint32_t j = i + 1; j < batch_n; ++j) {
+                const float* xj = &X[static_cast<size_t>(j) * D_pad];
+                float dot = 0.0f;
+                for (uint32_t d = 0; d < D4; ++d) dot += xi[d] * xj[d];
+                float f = std::max(0.0f, dot - 0.45f);
+                sink += f * f;
+            }
+        }
+    }
+    volatile float vsink = sink; (void)vsink;
+    double total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    double sec = std::max(total_ms * 1e-3, 1e-9);
+    uint64_t pairs = static_cast<uint64_t>(batch_n) * (batch_n - 1) / 2 * burst_iters;
+    tick.pairs_processed  = pairs;
+    tick.elapsed_ms       = total_ms;
+    tick.mpairs_4mer_s    = (static_cast<double>(pairs) / sec) / 1e6;
+    tick.mpairs_hamming_s = tick.mpairs_4mer_s;
+    tick.gbp_pairs_s      = (static_cast<double>(pairs) * dna_length / sec) / 1e9;
+    tick.tflops           = (2.0 * static_cast<double>(batch_n) * batch_n * D4 * burst_iters / sec) / 1e12;
+    return tick;
 }
 
 } // namespace abio

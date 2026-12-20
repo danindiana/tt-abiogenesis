@@ -269,9 +269,21 @@ public:
     DnaSaturationReport run_dna_saturation(
         uint32_t dna_length = 64,
         uint32_t burst_iters = 4,
-        bool quick = false)
+        bool quick = false,
+        const std::vector<SequenceRecord>* custom_pool = nullptr,
+        const std::string& source_label = "synthetic")
     {
-        return run_dna_saturation_cpu(dna_length, std::min<uint32_t>(burst_iters, 2), quick);
+        return run_dna_saturation_cpu(dna_length, std::min<uint32_t>(burst_iters, 2), quick, custom_pool, source_label);
+    }
+
+    DnaBurnInTick run_dna_burnin_tick(
+        uint32_t dna_length = 64,
+        uint32_t batch_n = 256,
+        uint32_t burst_iters = 2,
+        const std::vector<SequenceRecord>* custom_pool = nullptr,
+        const std::string& source_label = "synthetic")
+    {
+        return run_dna_burnin_tick_cpu(dna_length, batch_n, burst_iters, custom_pool, source_label);
     }
 
     std::vector<KernelBenchResult> benchmark_custom_kernels(uint32_t = 512, uint32_t = 512) { return {}; }
@@ -324,6 +336,32 @@ class TTAbioBackend {
     bool dual_card_ = false;
     bool ready_     = false;
     CardSelectMode active_mode_ = CardSelectMode::CpuOnly;
+
+    struct BurnInCache {
+        bool        valid = false;
+        uint32_t    dna_length = 0;
+        uint32_t    batch_n = 0;
+        uint32_t    n_pad = 0;
+        uint32_t    rows0 = 0;
+        uint32_t    rows1 = 0;
+        uint32_t    ham_d_pad = 0;
+        CardSelectMode mode = CardSelectMode::CpuOnly;
+        std::string source_label;
+        std::optional<Tensor> d_X0, d_XT0, d_F0;
+        std::optional<Tensor> d_X1, d_XT1, d_F1;
+        std::optional<Tensor> d_H0, d_HT0, d_H1, d_HT1;
+
+        void release() {
+            auto drop = [](std::optional<Tensor>& t) {
+                if (t.has_value()) { try { t->deallocate(true); } catch (...) {} t.reset(); }
+            };
+            drop(d_X0); drop(d_XT0); drop(d_F0);
+            drop(d_X1); drop(d_XT1); drop(d_F1);
+            drop(d_H0); drop(d_HT0); drop(d_H1); drop(d_HT1);
+            valid = false;
+        }
+    };
+    BurnInCache burnin_cache_;
 
     std::string k_bp_r_,  k_bp_c_,  k_bp_w_;
     std::string k_qs_r_,  k_qs_c_,  k_qs_w_;
@@ -2185,19 +2223,22 @@ public:
     DnaSaturationReport run_dna_saturation(
         uint32_t dna_length = 64,
         uint32_t burst_iters = 6,
-        bool quick = false)
+        bool quick = false,
+        const std::vector<SequenceRecord>* custom_pool = nullptr,
+        const std::string& source_label = "synthetic")
     {
         auto t0_all = Clock::now();
         dna_length  = std::clamp<uint32_t>(dna_length, 32, 128);
         burst_iters = std::clamp<uint32_t>(burst_iters, 1, 16);
 
         if (!ready_ || active_mode_ == CardSelectMode::CpuOnly) {
-            return run_dna_saturation_cpu(dna_length, std::min<uint32_t>(burst_iters, 2), quick);
+            return run_dna_saturation_cpu(dna_length, std::min<uint32_t>(burst_iters, 2), quick, custom_pool, source_label);
         }
 
         using namespace tt::tt_metal;
         DnaSaturationReport rep;
         rep.backend_name = describe();
+        rep.source_label = source_label;
         rep.dna_length   = dna_length;
         rep.burst_iters  = burst_iters;
 
@@ -2335,7 +2376,7 @@ public:
         double dual_at_comp_mpairs = 0.0, dual_at_comp_gbp = 0.0, dual_at_comp_gflops = 0.0;
 
         for (uint32_t N : ramp_ns) {
-            auto dna_pool = generate_prebiotic_pool(N, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 2026 + N);
+            auto dna_pool = build_dna_sat_pool(N, dna_length, 2026 + N, custom_pool);
             uint32_t N_pad = 0, D_pad = 0;
             auto X_h  = encode_kmer_spectrum_matrix(dna_pool, 4, N_pad, D_pad);
             auto XT_h = transpose_f32(X_h, N_pad, D4);
@@ -2372,7 +2413,7 @@ public:
         double cpu_gbp = 0.0, cpu_gflops = 0.0;
         {
             const uint32_t Nc = 256;
-            auto cpool = generate_prebiotic_pool(Nc, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 4099);
+            auto cpool = build_dna_sat_pool(Nc, dna_length, 4099, custom_pool);
             uint32_t np = 0, dp = 0;
             auto Xc = encode_kmer_spectrum_matrix(cpool, 4, np, dp);
             auto tc0 = Clock::now();
@@ -2448,7 +2489,7 @@ public:
         {
             const uint32_t B_dna = quick ? 64 : 192;
             const uint32_t L_pad = align32(dna_length);
-            auto fpool = generate_prebiotic_pool(B_dna, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 7771);
+            auto fpool = build_dna_sat_pool(B_dna, dna_length, 7771, custom_pool);
             const float beta = safe_boltzmann_beta(TEMP_AMBIENT_K);
 
             auto get_sat_mask = [&](CardContext& ctx, uint32_t L, uint32_t Lp) -> const Tensor& {
@@ -2567,7 +2608,7 @@ public:
         // 4. Workload C: DNA Exact 1-Hot Pairwise Hamming Saturation (D_H = L - S·S^T)
         {
             const uint32_t N_ham = quick ? 1024 : 2048;
-            auto hpool = generate_prebiotic_pool(N_ham, dna_length, PrebioticPoolType::MixedPrebioticSoup, PolymerKind::DNA, 8881);
+            auto hpool = build_dna_sat_pool(N_ham, dna_length, 8881, custom_pool);
             uint32_t N_pad = 0, D_pad = 0;
             auto H_h  = encode_batch_onehot_flat(hpool, dna_length, N_pad, D_pad);
             auto HT_h = transpose_f32(H_h, N_pad, D_pad);
@@ -2661,7 +2702,200 @@ public:
         return rep;
     }
 
+    // ========================================================================
+    // MODULE 8B (SILICON): Streaming DNA Burn-In Saturation Tick (Zero Upload!)
+    // Keeps uploaded DNA tensors resident in DRAM across ticks so continuous
+    // live burn-in pins Dual Grayskull 196 cores at 1202/1000 MHz peak load!
+    // ========================================================================
+    DnaBurnInTick run_dna_burnin_tick(
+        uint32_t dna_length = 64,
+        uint32_t batch_n = 2048,
+        uint32_t burst_iters = 6,
+        const std::vector<SequenceRecord>* custom_pool = nullptr,
+        const std::string& source_label = "synthetic")
+    {
+        dna_length  = std::clamp<uint32_t>(dna_length, 32, 128);
+        burst_iters = std::clamp<uint32_t>(burst_iters, 1, 16);
+        if (!ready_ || active_mode_ == CardSelectMode::CpuOnly) {
+            return run_dna_burnin_tick_cpu(dna_length, std::min<uint32_t>(batch_n, 256), std::min<uint32_t>(burst_iters, 2), custom_pool, source_label);
+        }
+
+        using namespace tt::tt_metal;
+        batch_n = align32(std::clamp<uint32_t>(batch_n, 512, 4096));
+        const uint32_t D4 = 256;
+        const float tau = 0.45f;
+
+        bool need_build = !burnin_cache_.valid ||
+                          burnin_cache_.dna_length != dna_length ||
+                          burnin_cache_.batch_n != batch_n ||
+                          burnin_cache_.mode != active_mode_ ||
+                          burnin_cache_.source_label != source_label;
+        if (need_build) {
+            burnin_cache_.release();
+            auto pool = build_dna_sat_pool(batch_n, dna_length, 202699, custom_pool);
+            uint32_t n_pad = 0, d_pad = 0, hn_pad = 0, hd_pad = 0;
+            auto X_h  = encode_kmer_spectrum_matrix(pool, 4, n_pad, d_pad);
+            auto XT_h = transpose_f32(X_h, n_pad, D4);
+            auto H_h  = encode_batch_onehot_flat(pool, dna_length, hn_pad, hd_pad);
+            auto HT_h = transpose_f32(H_h, hn_pad, hd_pad);
+
+            burnin_cache_.dna_length   = dna_length;
+            burnin_cache_.batch_n      = batch_n;
+            burnin_cache_.n_pad        = n_pad;
+            burnin_cache_.ham_d_pad    = hd_pad;
+            burnin_cache_.mode         = active_mode_;
+            burnin_cache_.source_label = source_label;
+
+            if (use_dual_now() && n_pad >= 2 * TILE_SZ) {
+                uint32_t r0 = align32(static_cast<uint32_t>(std::round(n_pad * 0.58)));
+                r0 = std::clamp<uint32_t>(r0, TILE_SZ, n_pad - TILE_SZ);
+                uint32_t r1 = n_pad - r0;
+                burnin_cache_.rows0 = r0;
+                burnin_cache_.rows1 = r1;
+
+                std::vector<float> X0(X_h.begin(), X_h.begin() + static_cast<size_t>(r0) * D4);
+                std::vector<float> X1(X_h.begin() + static_cast<size_t>(r0) * D4, X_h.end());
+                burnin_cache_.d_X1  = upload_tile_f32(card1_.dev, X1, r1, D4);
+                burnin_cache_.d_XT1 = upload_tile_f32(card1_.dev, XT_h, D4, n_pad);
+                burnin_cache_.d_F1  = alloc_zeros_tile(card1_.dev, r1, n_pad);
+                burnin_cache_.d_X0  = upload_tile_f32(card0_.dev, X0, r0, D4);
+                burnin_cache_.d_XT0 = upload_tile_f32(card0_.dev, XT_h, D4, n_pad);
+                burnin_cache_.d_F0  = alloc_zeros_tile(card0_.dev, r0, n_pad);
+
+                std::vector<float> H0(H_h.begin(), H_h.begin() + static_cast<size_t>(r0) * hd_pad);
+                std::vector<float> H1(H_h.begin() + static_cast<size_t>(r0) * hd_pad, H_h.end());
+                burnin_cache_.d_H1  = upload_tile_f32(card1_.dev, H1, r1, hd_pad);
+                burnin_cache_.d_HT1 = upload_tile_f32(card1_.dev, HT_h, hd_pad, n_pad);
+                burnin_cache_.d_H0  = upload_tile_f32(card0_.dev, H0, r0, hd_pad);
+                burnin_cache_.d_HT0 = upload_tile_f32(card0_.dev, HT_h, hd_pad, n_pad);
+            } else {
+                CardContext* cc = primary_active_card();
+                burnin_cache_.rows0 = n_pad;
+                burnin_cache_.rows1 = 0;
+                burnin_cache_.d_X0  = upload_tile_f32(cc->dev, X_h,  n_pad, D4);
+                burnin_cache_.d_XT0 = upload_tile_f32(cc->dev, XT_h, D4, n_pad);
+                burnin_cache_.d_F0  = alloc_zeros_tile(cc->dev, n_pad, n_pad);
+                burnin_cache_.d_H0  = upload_tile_f32(cc->dev, H_h,  n_pad, hd_pad);
+                burnin_cache_.d_HT0 = upload_tile_f32(cc->dev, HT_h, hd_pad, n_pad);
+            }
+            burnin_cache_.valid = true;
+        }
+
+        DnaBurnInTick tick;
+        tick.backend_name = describe();
+        tick.source_label = source_label;
+        tick.batch_n      = batch_n;
+        tick.dna_length   = dna_length;
+        tick.burst_iters  = burst_iters;
+
+        double c0_p = 0.0, c0_t = 0.0, c0_clk = 0.0;
+        double c1_p = 0.0, c1_t = 0.0, c1_clk = 0.0;
+        uint64_t aer_max = 0;
+        auto sample_tel = [&]() {
+            if (card0_.dev) {
+                auto t = read_tt_card_telemetry(card0_.dev_id);
+                if (t.present) {
+                    c0_p = std::max(c0_p, t.power_w); c0_t = std::max(c0_t, t.temp_c);
+                    c0_clk = std::max(c0_clk, t.aiclk_mhz); aer_max = std::max(aer_max, t.aer_total);
+                }
+            }
+            if (card1_.dev) {
+                auto t = read_tt_card_telemetry(card1_.dev_id);
+                if (t.present) {
+                    c1_p = std::max(c1_p, t.power_w); c1_t = std::max(c1_t, t.temp_c);
+                    c1_clk = std::max(c1_clk, t.aiclk_mhz); aer_max = std::max(aer_max, t.aer_total);
+                }
+            }
+        };
+
+        auto t_all = Clock::now();
+        double ms_4mer = 0.0, ms_ham = 0.0;
+
+        // Burst A: 4-mer Homology + Fused L1 RISC-V Kernel #4
+        {
+            auto ts = Clock::now();
+            uint32_t rem = burst_iters;
+            while (rem > 0) {
+                uint32_t w = std::min<uint32_t>(rem, 4);
+                if (use_dual_now() && burnin_cache_.rows1 > 0) {
+                    std::vector<Tensor> inf0, inf1;
+                    for (uint32_t k = 0; k < w; ++k) {
+                        inf1.push_back(matmul_bf16(*burnin_cache_.d_X1, *burnin_cache_.d_XT1));
+                        enqueue_homology_filter(card1_, inf1.back(), *burnin_cache_.d_F1, burnin_cache_.rows1, burnin_cache_.n_pad, tau);
+                        inf0.push_back(matmul_bf16(*burnin_cache_.d_X0, *burnin_cache_.d_XT0));
+                        enqueue_homology_filter(card0_, inf0.back(), *burnin_cache_.d_F0, burnin_cache_.rows0, burnin_cache_.n_pad, tau);
+                    }
+                    sample_tel();
+                    Finish(card0_.dev->command_queue()); Finish(card1_.dev->command_queue());
+                    for (auto& t : inf0) t.deallocate(true);
+                    for (auto& t : inf1) t.deallocate(true);
+                } else {
+                    CardContext* cc = primary_active_card();
+                    std::vector<Tensor> inf;
+                    for (uint32_t k = 0; k < w; ++k) {
+                        inf.push_back(matmul_bf16(*burnin_cache_.d_X0, *burnin_cache_.d_XT0));
+                        enqueue_homology_filter(*cc, inf.back(), *burnin_cache_.d_F0, burnin_cache_.rows0, burnin_cache_.n_pad, tau);
+                    }
+                    sample_tel();
+                    Finish(cc->dev->command_queue());
+                    for (auto& t : inf) t.deallocate(true);
+                }
+                rem -= w;
+            }
+            ms_4mer = ms_since(ts);
+        }
+
+        // Burst B: 1-Hot Pairwise Hamming
+        {
+            auto ts = Clock::now();
+            uint32_t rem = burst_iters;
+            while (rem > 0) {
+                uint32_t w = std::min<uint32_t>(rem, 4);
+                if (use_dual_now() && burnin_cache_.rows1 > 0) {
+                    std::vector<Tensor> inf0, inf1;
+                    for (uint32_t k = 0; k < w; ++k) {
+                        inf1.push_back(matmul_bf16(*burnin_cache_.d_H1, *burnin_cache_.d_HT1));
+                        inf0.push_back(matmul_bf16(*burnin_cache_.d_H0, *burnin_cache_.d_HT0));
+                    }
+                    sample_tel();
+                    Finish(card0_.dev->command_queue()); Finish(card1_.dev->command_queue());
+                    for (auto& t : inf0) t.deallocate(true);
+                    for (auto& t : inf1) t.deallocate(true);
+                } else {
+                    CardContext* cc = primary_active_card();
+                    std::vector<Tensor> inf;
+                    for (uint32_t k = 0; k < w; ++k) inf.push_back(matmul_bf16(*burnin_cache_.d_H0, *burnin_cache_.d_HT0));
+                    sample_tel();
+                    Finish(cc->dev->command_queue());
+                    for (auto& t : inf) t.deallocate(true);
+                }
+                rem -= w;
+            }
+            ms_ham = ms_since(ts);
+        }
+        sample_tel();
+
+        uint64_t pairs_one = static_cast<uint64_t>(batch_n) * (batch_n - 1) / 2;
+        uint64_t pairs_burst = pairs_one * burst_iters;
+        double sec_4mer = std::max(ms_4mer * 1e-3, 1e-9);
+        double sec_ham  = std::max(ms_ham * 1e-3, 1e-9);
+
+        tick.pairs_processed  = pairs_burst * 2; // 4-mer + Hamming bursts
+        tick.elapsed_ms       = ms_since(t_all);
+        tick.mpairs_4mer_s    = (static_cast<double>(pairs_burst) / sec_4mer) / 1e6;
+        tick.mpairs_hamming_s = (static_cast<double>(pairs_burst) / sec_ham) / 1e6;
+        tick.gbp_pairs_s      = (static_cast<double>(pairs_burst) * dna_length / sec_ham) / 1e9;
+        tick.tflops           = (2.0 * static_cast<double>(burnin_cache_.n_pad) * burnin_cache_.n_pad * burnin_cache_.ham_d_pad * burst_iters / sec_ham) / 1e12;
+        tick.card0_temp_c     = c0_t; tick.card0_power_w = c0_p; tick.card0_aiclk_mhz = c0_clk;
+        tick.card1_temp_c     = c1_t; tick.card1_power_w = c1_p; tick.card1_aiclk_mhz = c1_clk;
+        tick.total_power_w    = use_dual_now() ? (c0_p + c1_p) : ((primary_active_card() == &card0_) ? c0_p : c1_p);
+        tick.mpairs_per_watt  = tick.mpairs_hamming_s / std::max(tick.total_power_w, 1.0);
+        tick.aer_errors       = aer_max;
+        return tick;
+    }
+
     void shutdown() {
+        burnin_cache_.release();
         card0_.release();
         card1_.release();
         if (card1_.dev) { try { tt::tt_metal::Finish(card1_.dev->command_queue()); } catch (...) {} }

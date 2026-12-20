@@ -387,6 +387,19 @@ void test_evo_search_randomization_and_monte_carlo() {
     auto sat_clamp = run_dna_saturation_cpu(0, 0, true);
     expect(sat_clamp.dna_length == 32 && sat_clamp.burst_iters == 1 && sat_clamp.peak_mpairs_per_sec > 0.0,
            "DNA Saturation clamps degenerate dna_length=0 and burst_iters=0 safely");
+
+    // 6. Streaming Burn-In tick & custom FASTA pool tiling invariants
+    std::vector<SequenceRecord> custom_fa = {
+        make_sequence_from_str("fa1", "GCGCGCAAAAGCGCGCGCTAGCTAGCTAGC", PolymerKind::DNA),
+        make_sequence_from_str("fa2", "ATGCGATCGTAGCTAGCTAGCGCTAGCTAG", PolymerKind::DNA),
+    };
+    auto tick = run_dna_burnin_tick_cpu(64, 128, 2, &custom_fa, "fasta:test.fa");
+    expect(tick.source_label == "fasta:test.fa" && tick.pairs_processed > 0 &&
+           tick.mpairs_4mer_s > 0.0 && tick.tflops > 0.0 && std::isfinite(tick.gbp_pairs_s),
+           "DNA Burn-In tick processes custom FASTA pool with valid throughput metrics");
+    auto sat_fa = run_dna_saturation_cpu(64, 1, true, &custom_fa, "fasta:test.fa");
+    expect(sat_fa.source_label == "fasta:test.fa" && sat_fa.peak_mpairs_per_sec > 0.0,
+           "DNA Saturation accepts custom FASTA pool & preserves source label");
 }
 
 } // namespace

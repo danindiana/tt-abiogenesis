@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 use anyhow::{anyhow, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_double, c_float, c_int};
 
@@ -76,12 +76,20 @@ extern "C" {
         h: *mut AbioEngineHandle, dna_length: u32, burst_iters: u32,
         quick: c_int, out: *mut c_char, cap: u32,
     ) -> i32;
+    fn abio_run_dna_burnin_tick_json(
+        h: *mut AbioEngineHandle, dna_length: u32, batch_n: u32,
+        burst_iters: u32, out: *mut c_char, cap: u32,
+    ) -> i32;
+    fn abio_load_fasta_file(
+        h: *mut AbioEngineHandle, fasta_path: *const c_char, out: *mut c_char, cap: u32,
+    ) -> i32;
+    fn abio_set_use_fasta(h: *mut AbioEngineHandle, enable: c_int) -> i32;
     fn abio_bench_kernels_json(
         h: *mut AbioEngineHandle, rows: u32, cols: u32, out: *mut c_char, cap: u32,
     ) -> i32;
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct CardTelemetry {
     pub dev_id: i32,
     pub present: bool,
@@ -95,7 +103,7 @@ pub struct CardTelemetry {
     pub aer_total: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct FoldItem {
     pub id: String,
     pub seq: String,
@@ -109,7 +117,7 @@ pub struct FoldItem {
     pub loops: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct FoldReport {
     pub backend: String,
     pub total_ms: f64,
@@ -120,7 +128,7 @@ pub struct FoldReport {
     pub results: Vec<FoldItem>,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct QsPoint {
     pub mu: f64,
     pub mf: f64,
@@ -128,7 +136,7 @@ pub struct QsPoint {
     pub hd: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct QsReport {
     pub backend: String,
     pub compute_ms: f64,
@@ -139,7 +147,7 @@ pub struct QsReport {
     pub curve: Vec<QsPoint>,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct RafPoint {
     pub p: f64,
     pub raf: u32,
@@ -148,7 +156,7 @@ pub struct RafPoint {
     pub biomass: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct RafReport {
     pub backend: String,
     pub total_ms: f64,
@@ -157,7 +165,7 @@ pub struct RafReport {
     pub points: Vec<RafPoint>,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct CoopRaceReport {
     pub backend: String,
     pub compute_ms: f64,
@@ -168,7 +176,7 @@ pub struct CoopRaceReport {
     pub selfish: Vec<f64>,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct HomHit {
     pub a: String,
     pub b: String,
@@ -177,7 +185,7 @@ pub struct HomHit {
     pub id: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct HomReport {
     pub backend: String,
     pub total_ms: f64,
@@ -192,7 +200,7 @@ pub struct HomReport {
     pub hits: Vec<HomHit>,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct WetDryPoint {
     pub c: u32,
     pub len: f64,
@@ -204,7 +212,7 @@ pub struct WetDryPoint {
     pub ribo: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct WetDryReport {
     pub backend: String,
     pub compute_ms: f64,
@@ -216,7 +224,7 @@ pub struct WetDryReport {
     pub history: Vec<WetDryPoint>,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct NeutralNetReport {
     pub backend: String,
     pub compute_ms: f64,
@@ -236,7 +244,7 @@ pub struct NeutralNetReport {
     pub items_card1: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct EvoSearchReport {
     pub experiment: String,
     pub backend: String,
@@ -255,7 +263,7 @@ pub struct EvoSearchReport {
     pub traj: Vec<f64>,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct MonteCarloReport {
     pub experiment: String,
     pub backend: String,
@@ -280,7 +288,7 @@ pub struct MonteCarloReport {
     pub samples: Vec<f64>,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct DnaSatRampPoint {
     pub n: u32,
     pub pairs: u64,
@@ -290,7 +298,7 @@ pub struct DnaSatRampPoint {
     pub gflops: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct DnaSatWorkloadRow {
     pub name: String,
     pub unit: String,
@@ -302,7 +310,7 @@ pub struct DnaSatWorkloadRow {
     pub per_w: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct DnaSatDeviceBar {
     pub dev: String,
     pub cores: u32,
@@ -315,9 +323,11 @@ pub struct DnaSatDeviceBar {
     pub speedup: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct DnaSaturationReport {
     pub backend: String,
+    #[serde(default)]
+    pub source: String,
     pub dna_len: u32,
     pub iters: u32,
     pub total_ms: f64,
@@ -341,7 +351,55 @@ pub struct DnaSaturationReport {
     pub devices: Vec<DnaSatDeviceBar>,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
+pub struct DnaBurnInTick {
+    pub backend: String,
+    #[serde(default)]
+    pub source: String,
+    pub n: u32,
+    pub dna_len: u32,
+    pub iters: u32,
+    pub pairs: u64,
+    pub ms: f64,
+    pub mpairs_4mer: f64,
+    pub mpairs_ham: f64,
+    pub gbp: f64,
+    pub tflops: f64,
+    pub c0_temp: f64,
+    pub c0_power: f64,
+    pub c0_clk: f64,
+    pub c1_temp: f64,
+    pub c1_power: f64,
+    pub c1_clk: f64,
+    pub power_w: f64,
+    pub mpairs_w: f64,
+    pub aer: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
+pub struct FastaLoadInfo {
+    pub loaded: bool,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default)]
+    pub min_len: u32,
+    #[serde(default)]
+    pub max_len: u32,
+    #[serde(default)]
+    pub mean_len: f64,
+    #[serde(default)]
+    pub mean_gc: f64,
+    #[serde(default)]
+    pub is_dna: bool,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct KernelEntry {
     pub name: String,
     pub card: String,
@@ -351,7 +409,7 @@ pub struct KernelEntry {
     pub pcc: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct KernelBenchReport {
     pub kernels: Vec<KernelEntry>,
 }
@@ -504,6 +562,21 @@ impl AbioEngine {
         self.call_json(|p, b, c| unsafe {
             abio_run_dna_saturation_json(p, dna_len, burst_iters, quick as c_int, b, c)
         })
+    }
+
+    pub fn run_dna_burnin_tick(&mut self, dna_len: u32, batch_n: u32, burst_iters: u32) -> Result<DnaBurnInTick> {
+        self.call_json(|p, b, c| unsafe {
+            abio_run_dna_burnin_tick_json(p, dna_len, batch_n, burst_iters, b, c)
+        })
+    }
+
+    pub fn load_fasta_file(&mut self, path: &str) -> Result<FastaLoadInfo> {
+        let cpath = CString::new(path)?;
+        self.call_json(|p, b, c| unsafe { abio_load_fasta_file(p, cpath.as_ptr(), b, c) })
+    }
+
+    pub fn set_use_fasta(&mut self, enable: bool) -> bool {
+        unsafe { abio_set_use_fasta(self.ptr, enable as c_int) != 0 }
     }
 
     pub fn bench_kernels(&mut self, rows: u32, cols: u32) -> Result<KernelBenchReport> {
