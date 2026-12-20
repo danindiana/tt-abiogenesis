@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="tt-abiogenesis — Computational Origin-of-Life on Dual Tenstorrent Grayskull" width="100%"/>
+</p>
+
 # `tt-abiogenesis` — Dual Tenstorrent Grayskull Computational Origin-of-Life (Abiogenesis) DNA/RNA Research Platform
 
 [![Hardware: Dual Tenstorrent Grayskull](https://img.shields.io/badge/Hardware-Dual%20Grayskull%20e150%20%2B%20e75%20(196%20Cores)-f78166?style=for-the-badge)](diagrams/02_dual_grayskull_sharding.png)
@@ -192,15 +196,20 @@ Executed across 21 mutation rates concurrently on Dual Grayskull (`12` points on
 `tt-abiogenesis` v2.0 ships a compiled, zero-subprocess-overhead **Ratatui (`0.30.2`) + Crossterm (`0.29`)** terminal research dashboard linked directly to `lib/libtt_abio_capi.so` (CPU) or `lib/libtt_abio_capi_tt.so` (**Live Dual Tenstorrent Grayskull 196-core silicon**)!
 
 ### Features & Interactive Controls
+- **Built-In Plain-English Guide on Every Tab:** Each of the 6 tabs opens with a live **"Plain-English Guide: What This Tab Is Doing"** banner explaining the origin-of-life experiment and what the metrics mean without jargon (press `h` or `?` anytime to hide/show it for extra chart height).
 - **Live Dual-Grayskull Telemetry Header:** Polls lock-free sysfs telemetry for Card 0 (e150) & Card 1 (e75) every 500 ms (Temperature, Power, AICLK, Voltage, Current, PCIe AER = 0) alongside an active mode badge.
 - **Zero-Restart Hardware Switching:** Press `0` (CPU FP32), `1` (Card 0 e150 108c), `2` (Card 1 e75 88c), or `3` (Dual 196c 58/42) on the fly!
-- **6 Live Scientific Dashboard Tabs:**
-  - `F1` / `[1] Overview & Silicon` — Hardware telemetry gauges + live RISC-V L1 kernel fusion speedup `BarChart`.
-  - `F2` / `[2] BP-Fold & Neutral-Net` — Turner 2004 + McCaskill PF table (`MFE`, `ΔG_ens`, `p_MFE`, `T_m`), color-coded RNA/DNA & dot-bracket structure viewer, and Schuster Neutral-Net $\rho / \epsilon$ `Gauge`s (`t` cycles 278 K / 298 K / 353 K; `d` toggles RNA/DNA).
-  - `F3` / `[3] Eigen Quasispecies` — Error Catastrophe `Sparkline` and stability-regime table.
-  - `F4` / `[4] Kauffman RAF & Vaidya` — Hordijk-Steel RAF percolation `BarChart` + Vaidya (2012) Cooperative vs. Selfish biomass `Sparkline`s & dominance `Gauge`.
-  - `F5` / `[5] 4-mer Homology` — Live Dual-Grayskull `Mpairs/s` throughput, conserved ancestral motif hits, and Top-10 Smith-Waterman alignments.
-  - `F6` / `[6] Wet-Dry Protocells` — Elongation & GC-drift `Sparkline`s, duplex $T_m$ strand-release escape `Gauge`, active lipid protocells, and colorized best evolved proto-ribozyme!
+
+### Plain-English Guide: What Each of the 6 TUI Tabs Is Doing
+
+| Tab | Hotkey | What It's Doing (In Plain English) |
+|---|---|---|
+| **`[1] Overview & Silicon`** | `F1` | **Mission Control:** Watches both Tenstorrent AI cards (196 mini-processors) in real time — temperature, power, clock speed, and hardware error counters — and benchmarks our 4 custom bare-metal math shortcuts against standard chip ops. |
+| **`[2] BP-Fold & Neutral-Net`** | `F2` | **How RNA Folds & Survives Typos:** Like molecular origami, RNA folds onto itself into loops — **MFE** tells you how tightly folded it is (more negative = stronger). Below, we inject 80 single-letter typos across both cards to test **Robustness** (keeping its shape despite typos) vs. **Evolvability** (discovering brand-new shapes). Press `t` for water temperature or `d` to switch DNA/RNA. |
+| **`[3] Eigen Quasispecies`** | `F3` | **The Copying-Error Cliff:** Early life copied molecules sloppily without modern repair enzymes. This sweeps the per-letter mistake rate ($\mu$): below the tipping point the winning "master" strand survives, but past the cliff genetic information dissolves into random noise. |
+| **`[4] Kauffman RAF & Vaidya`** | `F4` | **Teamwork vs. Selfishness in the Primordial Soup:** The left chart tests how dense chemical "helper links" must get before molecules spontaneously form a self-sustaining cycle (green bars jump at the percolation tipping point). The right panel pits a cooperative helper-chain ($A \to B \to C \to A$) against lone selfish copiers competing for shared food — teamwork wins overwhelmingly. |
+| **`[5] 4-mer Homology`** | `F5` | **Molecular Family Tree & Ancient Signatures:** Compares every DNA/RNA strand in the pool against every other strand simultaneously across all 196 Tenstorrent cores (split 58%/42% between cards) to find hidden relatives, verifies top matches letter-by-letter, and hunts for ancient catalytic ribozyme motifs. |
+| **`[6] Wet-Dry Protocells`** | `F6` | **Volcanic Hot-Spring Evolution:** Simulates early-Earth tidal hot springs cycling between warm water (fragile unfolded strands break apart) and hot dry films (strands glue together into longer chains inside tiny lipid bubbles called *protocells*). Watch strands elongate, balance GC% so double strands can still unzip at 80 °C, and evolve complex folded proto-ribozymes. |
 
 ### Launch & Headless CI Render Verification
 ```bash
@@ -303,6 +312,8 @@ ARCH_NAME=grayskull TT_METAL_HOME=... ./bin/tt-abiogenesis-tt bench-kernels --ro
 
 ```text
 tt-abiogenesis/
+├── assets/
+│   └── logo.png                    # Dark-mode widescreen repository hero logo
 ├── docs/
 │   └── LITERATURE_SYNTHESIS.md     # 10-paper peer-reviewed synthesis & mathematical derivations
 ├── include/

@@ -45,11 +45,21 @@ const TAB_TITLES: [&str; 6] = [
     "[6] Wet-Dry Protocells",
 ];
 
+const TAB_LAY_GUIDES: [&str; 6] = [
+    "Mission Control: Watches both Tenstorrent AI cards (196 mini-processors) in real time — checking temperature, power & error counters — and benchmarks our 4 custom bare-metal math shortcuts against standard chip ops. Press 'r' to run benchmarks, or 0/1/2/3 to switch between CPU, Card 0, Card 1, or Dual 196-core mode.",
+    "How RNA Folds & Survives Typos: Like molecular origami, RNA folds onto itself into loops — MFE shows how tightly it holds together (more negative = stronger). Below, we make 80 single-letter typos across both cards to test Robustness (keeping its shape despite typos) vs Evolvability (discovering new shapes). Press 't' for temperature, 'd' for DNA/RNA.",
+    "The Copying-Error Cliff: Early life had sloppy copying without modern repair enzymes. This sweeps the per-letter mistake rate (μ): below the threshold the winning 'master' sequence survives, but past a sharp tipping point genetic information melts into random noise. Watch the blue survival curve drop off the cliff!",
+    "Teamwork vs Selfishness in the Primordial Soup: Left tests how many chemical helper-links are needed before molecules spontaneously form a self-sustaining cycle (green bars jump sharply at the percolation threshold). Right pits cooperative helper-chains (A→B→C→A) against lone selfish copiers for shared food — teamwork wins!",
+    "Molecular Family Tree & Ancient Signatures: Compares every DNA/RNA strand in the pool against every other strand simultaneously across all 196 Tenstorrent cores (split 58%/42% between cards) to find hidden relatives, verifies top pairs letter-by-letter (Smith-Waterman), and hunts for ancient ribozyme motifs.",
+    "Volcanic Hot-Spring Evolution: Simulates early-Earth pools cycling between warm water (unfolded strands break apart) and hot dry films (strands glue together inside tiny lipid bubbles called protocells). Watch strands grow longer, balance GC% so pairs can still unzip at 80°C, and evolve complex folded proto-ribozymes!",
+];
+
 const TEMP_PRESETS: [f64; 3] = [278.15, 298.15, 353.15];
 
 struct App {
     engine: AbioEngine,
     tab: usize,
+    show_guide: bool,
     temp_idx: usize,
     is_dna: bool,
     card0: CardTelemetry,
@@ -72,6 +82,7 @@ impl App {
         let mut app = Self {
             engine,
             tab: 0,
+            show_guide: true,
             temp_idx: 1, // 298.15 K ambient
             is_dna: false,
             card0: AbioEngine::read_telemetry(0),
@@ -245,13 +256,15 @@ fn colorize_dot_bracket(db: &str) -> Line<'static> {
 }
 
 fn draw_ui(f: &mut Frame, app: &App) {
+    let guide_h = if app.show_guide { 4 } else { 0 };
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // Title + hardware bar
-            Constraint::Length(3), // Tabs
-            Constraint::Min(14),   // Main body
-            Constraint::Length(3), // Footer status + hotkeys
+            Constraint::Length(3),       // Title + hardware bar
+            Constraint::Length(3),       // Tabs
+            Constraint::Length(guide_h), // Plain-English "What This Tab Is Doing" guide
+            Constraint::Min(12),         // Main body
+            Constraint::Length(3),       // Footer status + hotkeys
         ])
         .split(f.area());
 
@@ -306,25 +319,42 @@ fn draw_ui(f: &mut Frame, app: &App) {
         .highlight_style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD | Modifier::UNDERLINED));
     f.render_widget(tabs, root[1]);
 
+    // Plain-English Lay Explanation Box (toggle with 'h')
+    if app.show_guide {
+        let guide_text = TAB_LAY_GUIDES.get(app.tab).copied().unwrap_or("");
+        let guide = Paragraph::new(Line::from(vec![
+            Span::styled("What this tab is doing: ", Style::default().fg(Color::LightCyan).add_modifier(Modifier::BOLD)),
+            Span::styled(guide_text, Style::default().fg(Color::White)),
+        ]))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan))
+                .title(" Plain-English Guide (press 'h' to hide/show) "),
+        )
+        .wrap(Wrap { trim: true });
+        f.render_widget(guide, root[2]);
+    }
+
     // Body
     match app.tab {
-        0 => draw_tab_overview(f, root[2], app),
-        1 => draw_tab_fold_nn(f, root[2], app),
-        2 => draw_tab_quasispecies(f, root[2], app),
-        3 => draw_tab_raf_coop(f, root[2], app),
-        4 => draw_tab_homology(f, root[2], app),
-        5 => draw_tab_wetdry(f, root[2], app),
+        0 => draw_tab_overview(f, root[3], app),
+        1 => draw_tab_fold_nn(f, root[3], app),
+        2 => draw_tab_quasispecies(f, root[3], app),
+        3 => draw_tab_raf_coop(f, root[3], app),
+        4 => draw_tab_homology(f, root[3], app),
+        5 => draw_tab_wetdry(f, root[3], app),
         _ => {}
     }
 
     // Footer Bar
     let footer = Paragraph::new(Line::from(vec![
         Span::styled(" Keys: ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-        Span::raw("Tab/←→ Switch | r Run | 0:CPU 1:e150 2:e75 3:Dual196c | t Temp | d DNA/RNA | q Quit  ||  "),
+        Span::raw("Tab/←→ Switch | r Run | h Guide | 0:CPU 1:e150 2:e75 3:Dual196c | t Temp | d DNA/RNA | q Quit  ||  "),
         Span::styled(&app.status_msg, Style::default().fg(Color::LightGreen)),
     ]))
     .block(Block::default().borders(Borders::ALL));
-    f.render_widget(footer, root[3]);
+    f.render_widget(footer, root[4]);
 }
 
 fn draw_tab_overview(f: &mut Frame, area: Rect, app: &App) {
@@ -847,6 +877,8 @@ fn run_headless_check(app: &mut App, dump_preview: bool) -> Result<()> {
         terminal.draw(|f| draw_ui(f, app))?;
         let text = buffer_to_text(terminal.backend().buffer());
         assert!(text.contains("tt-abiogenesis v2.0"), "Header missing on tab {}", idx);
+        assert!(text.contains("Plain-English Guide"), "Plain-English guide missing on tab {}", idx);
+        assert!(text.contains("What this tab is doing:"), "Lay explanation text missing on tab {}", idx);
         if dump_preview && (idx == 0 || idx == 1) {
             println!("=== Ratatui Headless Render Preview: Tab {} ({}) ===", idx + 1, TAB_TITLES[idx]);
             println!("{}", text);
@@ -914,6 +946,14 @@ fn main() -> Result<()> {
                         KeyCode::Char('d') => {
                             app.is_dna = !app.is_dna;
                             app.status_msg = format!("Polymer kind -> {} (press 'r' to re-run)", if app.is_dna { "DNA" } else { "RNA" });
+                        }
+                        KeyCode::Char('h') | KeyCode::Char('?') => {
+                            app.show_guide = !app.show_guide;
+                            app.status_msg = if app.show_guide {
+                                "Plain-English Guide shown".to_string()
+                            } else {
+                                "Plain-English Guide hidden (press 'h' to restore)".to_string()
+                            };
                         }
                         KeyCode::Char('r') | KeyCode::Enter => app.run_current_tab(),
                         _ => {}
