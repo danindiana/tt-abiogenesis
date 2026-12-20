@@ -215,6 +215,8 @@ Driving both physical Grayskull ASICs with pipelined back-to-back Dual-CQ waves 
 
 ![Dual Grayskull DNA Silicon Saturation](plots/08_dna_silicon_saturation.png)
 
+> **Deep-Dive & Burn-In Audit:** See [`docs/DNA_THROUGHPUT_EXPLAINED.md`](docs/DNA_THROUGHPUT_EXPLAINED.md) for a plain-English explanation of `Mpairs/s` vs `Gbp/s` vs `TFLOPS`, first-principles LPDDR4 bandwidth verification, and a 10-tick live Dual-Grayskull burn-in audit ([`data/dna_burnin_audit.json`](data/dna_burnin_audit.json)).
+
 ---
 
 ## 7. Interactive Ratatui Rust TUI Workbench (`tt-abio-tui`)
@@ -247,7 +249,11 @@ Driving both physical Grayskull ASICs with pipelined back-to-back Dual-CQ waves 
 # Build & launch Portable CPU Ratatui TUI
 make tui && ./bin/tt-abio-tui
 
-# Build & launch Live Dual-Grayskull 196-Core Ratatui TUI (optional real-world --fasta import & snapshot dir)
+# Build & launch Live Dual-Grayskull 196-Core Ratatui TUI (recommended wrapper sets ARCH_NAME & TT_METAL_HOME)
+./run_tui_tt.sh
+./run_tui_tt.sh --fasta data/hydrothermal_dna_512.fasta --export-dir data/snapshots
+
+# Or invoke directly:
 make tui-tt && ARCH_NAME=grayskull TT_METAL_HOME=/path/to/tt-metal \
   ./bin/tt-abio-tui-tt --fasta data/hydrothermal_dna_512.fasta --export-dir data/snapshots
 
@@ -362,7 +368,8 @@ tt-abiogenesis/
 ├── assets/
 │   └── logo.png                    # Dark-mode widescreen repository hero logo
 ├── docs/
-│   └── LITERATURE_SYNTHESIS.md     # 10-paper peer-reviewed synthesis & mathematical derivations
+│   ├── LITERATURE_SYNTHESIS.md     # 10-paper peer-reviewed synthesis & mathematical derivations
+│   └── DNA_THROUGHPUT_EXPLAINED.md # Plain-English DNA saturation math, physics proof & 10-tick Burn-In audit
 ├── include/
 │   ├── abio_types.hpp              # Turner 2004 6x6 dH/dS tables, GNRA/Tm, tile types, PCC/RMSE
 │   ├── seq_codec.hpp               # Fuzz-hardened DNA/RNA FASTA codec, prebiotic pools, tile encoders
