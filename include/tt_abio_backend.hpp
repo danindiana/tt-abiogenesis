@@ -367,6 +367,7 @@ class TTAbioBackend {
     std::string k_qs_r_,  k_qs_c_,  k_qs_w_;
     std::string k_ac_r_,  k_ac_c_,  k_ac_w_;
     std::string k_hm_r_,  k_hm_c_,  k_hm_w_;
+    std::string k_wd_r_,  k_wd_c_,  k_wd_w_;
 
     static double ms_since(Clock::time_point t0) {
         return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -631,8 +632,13 @@ public:
         k_hm_c_ = std::filesystem::absolute(kdir + "/homology_filter_compute.cpp").string();
         k_hm_w_ = std::filesystem::absolute(kdir + "/homology_filter_writer.cpp").string();
 
+        k_wd_r_ = std::filesystem::absolute(kdir + "/wetdry_fitness_reader.cpp").string();
+        k_wd_c_ = std::filesystem::absolute(kdir + "/wetdry_fitness_compute.cpp").string();
+        k_wd_w_ = std::filesystem::absolute(kdir + "/wetdry_fitness_writer.cpp").string();
+
         for (const auto& p : {k_bp_r_, k_bp_c_, k_bp_w_, k_qs_r_, k_qs_c_, k_qs_w_,
-                              k_ac_r_, k_ac_c_, k_ac_w_, k_hm_r_, k_hm_c_, k_hm_w_}) {
+                              k_ac_r_, k_ac_c_, k_ac_w_, k_hm_r_, k_hm_c_, k_hm_w_,
+                              k_wd_r_, k_wd_c_, k_wd_w_}) {
             if (!std::filesystem::exists(p)) {
                 throw std::runtime_error("Missing RISC-V Tensix kernel file: " + p);
             }
@@ -2208,6 +2214,105 @@ public:
                 results.push_back({"homology_filter", cname, rows, cols, nc, ctx.total_cores,
                                    unf_us, fus_us, unf_us / std::max(fus_us, 1e-3),
                                    compute_pcc(ref, got), compute_rmse(ref, got), compute_max_abs_err(ref, got)});
+            }
+
+            // 5. wetdry_fitness: 17-op Fused L1 Wet-Dry Prebiotic Thermal Strand-Release & Fitness
+            //    Release = sigmoid((T_dry - Tm) / 6.0)
+            //    Fitness = max(0.05, (0.30 + 1.65*Stab + 0.55*Paired) * (0.35 + 0.65*Release) * (0.80 + 0.40*MfeProb))
+            {
+                const float tdry_c = 80.0f;
+                const float inv_w  = 1.0f / 6.0f;
+                std::vector<float> Stab(n), Pair(n), Tm(n), Mfe(n), ref_fit(n), ref_rel(n);
+                for (size_t i = 0; i < n; ++i) {
+                    Stab[i] = 0.05f + 0.45f * B[i];
+                    Pair[i] = 0.10f + 0.80f * C[i] * 3.0f;
+                    Tm[i]   = 55.0f + 40.0f * B[i];
+                    Mfe[i]  = 0.10f + 0.85f * C[i] * 3.0f;
+                    float rel = 1.0f / (1.0f + std::exp((Tm[i] - tdry_c) * inv_w));
+                    float base = 0.30f + 1.65f * Stab[i] + 0.55f * Pair[i];
+                    float fit = std::max(0.05f, base * (0.35f + 0.65f * rel) * (0.80f + 0.40f * Mfe[i]));
+                    ref_rel[i] = rel;
+                    ref_fit[i] = fit;
+                }
+                Tensor dStab = upload_tile_f32(ctx.dev, Stab, rows, cols);
+                Tensor dPair = upload_tile_f32(ctx.dev, Pair, rows, cols);
+                Tensor dTm   = upload_tile_f32(ctx.dev, Tm,   rows, cols);
+                Tensor dMfe  = upload_tile_f32(ctx.dev, Mfe,  rows, cols);
+                Tensor dRel  = alloc_zeros_tile(ctx.dev, rows, cols);
+                Tensor dFit  = alloc_zeros_tile(ctx.dev, rows, cols);
+
+                auto run_unfused = [&]() {
+                    Tensor p1 = ttnn::multiply(dPair, 0.55f, std::nullopt, ttnn::DRAM_MEMORY_CONFIG);
+                    Tensor s1 = ttnn::multiply(dStab, 1.65f, std::nullopt, ttnn::DRAM_MEMORY_CONFIG);
+                    Tensor s2 = ttnn::add(s1, 0.30f, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); s1.deallocate(true);
+                    Tensor bs = ttnn::add(s2, p1, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); s2.deallocate(true); p1.deallocate(true);
+
+                    Tensor t1 = ttnn::neg(dTm, ttnn::DRAM_MEMORY_CONFIG);
+                    Tensor t2 = ttnn::add(t1, tdry_c, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); t1.deallocate(true);
+                    Tensor t3 = ttnn::multiply(t2, inv_w, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); t2.deallocate(true);
+                    Tensor rl = ttnn::sigmoid(t3, ttnn::DRAM_MEMORY_CONFIG); t3.deallocate(true);
+
+                    Tensor r1 = ttnn::multiply(rl, 0.65f, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); rl.deallocate(true);
+                    Tensor r2 = ttnn::add(r1, 0.35f, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); r1.deallocate(true);
+                    Tensor m1 = ttnn::multiply(dMfe, 0.40f, std::nullopt, ttnn::DRAM_MEMORY_CONFIG);
+                    Tensor m2 = ttnn::add(m1, 0.80f, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); m1.deallocate(true);
+                    Tensor f1 = ttnn::multiply(bs, r2, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); bs.deallocate(true); r2.deallocate(true);
+                    Tensor f2 = ttnn::multiply(f1, m2, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); f1.deallocate(true); m2.deallocate(true);
+                    Tensor f3 = ttnn::subtract(f2, 0.05f, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); f2.deallocate(true);
+                    Tensor f4 = ttnn::relu(f3, ttnn::DRAM_MEMORY_CONFIG); f3.deallocate(true);
+                    Tensor f5 = ttnn::add(f4, 0.05f, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); f4.deallocate(true);
+                    f5.deallocate(true);
+                };
+                run_unfused(); Finish(ctx.dev->command_queue());
+                auto t0 = Clock::now();
+                for (int i = 0; i < iters; ++i) run_unfused();
+                Finish(ctx.dev->command_queue());
+                double unf_us = us_since(t0) / iters;
+
+                Program prog = CreateProgram();
+                const uint32_t tb = 2048u;
+                for (uint32_t ci = 0; ci < 8u; ++ci) {
+                    const uint32_t nt_cb = (ci == 4u || ci == 5u) ? 8u : 16u;
+                    auto idx = static_cast<tt::CBIndex>(ci);
+                    CreateCircularBuffer(prog, all_c,
+                        CircularBufferConfig(nt_cb * tb, {{idx, tt::DataFormat::Float16_b}}).set_page_size(idx, tb));
+                }
+                auto r_id = CreateKernel(prog, k_wd_r_, all_c,
+                    DataMovementConfig{.processor = DataMovementProcessor::RISCV_0, .noc = NOC::RISCV_0_default});
+                auto w_id = CreateKernel(prog, k_wd_w_, all_c,
+                    DataMovementConfig{.processor = DataMovementProcessor::RISCV_1, .noc = NOC::RISCV_1_default});
+                auto c_id = CreateKernel(prog, k_wd_c_, all_c,
+                    ComputeConfig{.math_fidelity = MathFidelity::HiFi4, .fp32_dest_acc_en = false, .math_approx_mode = false});
+
+                const uint32_t tdry_b = std::bit_cast<uint32_t>(tdry_c);
+                const uint32_t invw_b = std::bit_cast<uint32_t>(inv_w);
+                uint32_t toff = 0;
+                for (uint32_t idx = 0; idx < nc; ++idx) {
+                    CoreCoord cc = {idx / g.y, idx % g.y};
+                    uint32_t nt = cg1.contains(cc) ? nt1 : nt2;
+                    SetRuntimeArgs(prog, r_id, cc, {dStab.buffer()->address(), dPair.buffer()->address(),
+                                                    dFit.buffer()->address(), toff, nt});
+                    SetRuntimeArgs(prog, c_id, cc, {nt, tdry_b, invw_b});
+                    SetRuntimeArgs(prog, w_id, cc, {dTm.buffer()->address(), dMfe.buffer()->address(),
+                                                    dRel.buffer()->address(), toff, nt});
+                    toff += nt;
+                }
+
+                EnqueueProgram(ctx.dev->command_queue(), prog, false);
+                Finish(ctx.dev->command_queue());
+                auto got_fit = read_tile_f32(dFit, rows, cols);
+
+                auto t1 = Clock::now();
+                for (int i = 0; i < iters; ++i) EnqueueProgram(ctx.dev->command_queue(), prog, false);
+                Finish(ctx.dev->command_queue());
+                double fus_us = us_since(t1) / iters;
+
+                dStab.deallocate(true); dPair.deallocate(true); dTm.deallocate(true);
+                dMfe.deallocate(true);  dRel.deallocate(true);  dFit.deallocate(true);
+                results.push_back({"wetdry_fitness", cname, rows, cols, nc, ctx.total_cores,
+                                   unf_us, fus_us, unf_us / std::max(fus_us, 1e-3),
+                                   compute_pcc(ref_fit, got_fit), compute_rmse(ref_fit, got_fit),
+                                   compute_max_abs_err(ref_fit, got_fit)});
             }
         };
 
