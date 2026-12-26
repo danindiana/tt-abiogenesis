@@ -369,6 +369,7 @@ class TTAbioBackend {
     std::string k_hm_r_,  k_hm_c_,  k_hm_w_;
     std::string k_wd_r_,  k_wd_c_,  k_wd_w_;
     std::string k_gs_r_,  k_gs_c_,  k_gs_w_;
+    std::string k_rk4_r_, k_rk4_c_, k_rk4_w_;
 
     static double ms_since(Clock::time_point t0) {
         return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -641,9 +642,14 @@ public:
         k_gs_c_ = std::filesystem::absolute(kdir + "/gray_scott_rd_compute.cpp").string();
         k_gs_w_ = std::filesystem::absolute(kdir + "/gray_scott_rd_writer.cpp").string();
 
+        k_rk4_r_ = std::filesystem::absolute(kdir + "/abio_rk4_replicator_reader.cpp").string();
+        k_rk4_c_ = std::filesystem::absolute(kdir + "/abio_rk4_replicator_compute.cpp").string();
+        k_rk4_w_ = std::filesystem::absolute(kdir + "/abio_rk4_replicator_writer.cpp").string();
+
         for (const auto& p : {k_bp_r_, k_bp_c_, k_bp_w_, k_qs_r_, k_qs_c_, k_qs_w_,
                               k_ac_r_, k_ac_c_, k_ac_w_, k_hm_r_, k_hm_c_, k_hm_w_,
-                              k_wd_r_, k_wd_c_, k_wd_w_, k_gs_r_, k_gs_c_, k_gs_w_}) {
+                              k_wd_r_, k_wd_c_, k_wd_w_, k_gs_r_, k_gs_c_, k_gs_w_,
+                              k_rk4_r_, k_rk4_c_, k_rk4_w_}) {
             if (!std::filesystem::exists(p)) {
                 throw std::runtime_error("Missing RISC-V Tensix kernel file: " + p);
             }
@@ -2462,6 +2468,108 @@ public:
                 results.push_back({"gray_scott_rd", cname, rows, cols, nc, ctx.total_cores,
                                    unf_us, fus_us, unf_us / std::max(fus_us, 1e-3),
                                    pcc_both, rmse_both, merr_both});
+            }
+
+            // 7. abio_rk4_replicator (Kernel #7 — Fused L1 4th-Order Runge-Kutta Nonlinear Replicator ODE)
+            //    Fuses 39 ops (all 4 RK4 stages k1..k4 + weighted combination + [0,1] clamp) in ONE pass!
+            {
+                const float dt = 0.25f;
+                std::vector<float> X0(n), R0(n), D0(n), S0(n);
+                for (size_t i = 0; i < n; ++i) {
+                    X0[i] = 0.08f + 0.72f * B[i];
+                    R0[i] = 0.60f + 1.20f * C[i] * 3.0f;
+                    D0[i] = 0.15f + 0.45f * B[i];
+                    S0[i] = 0.02f + 0.12f * C[i] * 3.0f;
+                }
+                auto ref_xn = cpu_ref_rk4_replicator(X0, R0, D0, S0, dt);
+
+                Tensor dX  = upload_tile_f32(ctx.dev, X0, rows, cols);
+                Tensor dR  = upload_tile_f32(ctx.dev, R0, rows, cols);
+                Tensor dD  = upload_tile_f32(ctx.dev, D0, rows, cols);
+                Tensor dS  = upload_tile_f32(ctx.dev, S0, rows, cols);
+                Tensor dXo = alloc_zeros_tile(ctx.dev, rows, cols);
+
+                auto run_unfused = [&]() {
+                    Tensor a = ttnn::subtract(dR, dD, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG);
+                    auto eval_f = [&](const Tensor& y) {
+                        Tensor ry  = ttnn::multiply(dR, y, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG);
+                        Tensor diff= ttnn::subtract(a, ry, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); ry.deallocate(true);
+                        Tensor pd  = ttnn::multiply(y, diff, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); diff.deallocate(true);
+                        Tensor res = ttnn::add(pd, dS, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); pd.deallocate(true);
+                        return res;
+                    };
+                    Tensor k1  = eval_f(dX);
+                    Tensor t1  = ttnn::multiply(k1, 0.5f * dt, std::nullopt, ttnn::DRAM_MEMORY_CONFIG);
+                    Tensor x1  = ttnn::add(dX, t1, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); t1.deallocate(true);
+                    Tensor k2  = eval_f(x1); x1.deallocate(true);
+                    Tensor t2  = ttnn::multiply(k2, 0.5f * dt, std::nullopt, ttnn::DRAM_MEMORY_CONFIG);
+                    Tensor x2  = ttnn::add(dX, t2, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); t2.deallocate(true);
+                    Tensor k3  = eval_f(x2); x2.deallocate(true);
+                    Tensor t3  = ttnn::multiply(k3, dt, std::nullopt, ttnn::DRAM_MEMORY_CONFIG);
+                    Tensor x3  = ttnn::add(dX, t3, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); t3.deallocate(true);
+                    Tensor k4  = eval_f(x3); x3.deallocate(true);
+
+                    Tensor k23 = ttnn::add(k2, k3, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); k2.deallocate(true); k3.deallocate(true);
+                    Tensor k23x= ttnn::multiply(k23, 2.0f, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); k23.deallocate(true);
+                    Tensor k14 = ttnn::add(k1, k4, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); k1.deallocate(true); k4.deallocate(true);
+                    Tensor ks  = ttnn::add(k14, k23x, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); k14.deallocate(true); k23x.deallocate(true);
+                    Tensor inc = ttnn::multiply(ks, dt / 6.0f, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); ks.deallocate(true);
+                    Tensor xn  = ttnn::add(dX, inc, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); inc.deallocate(true);
+                    Tensor cl  = ttnn::relu(xn, ttnn::DRAM_MEMORY_CONFIG); xn.deallocate(true);
+                    cl.deallocate(true); a.deallocate(true);
+                };
+                run_unfused(); Finish(ctx.dev->command_queue());
+                auto t0 = Clock::now();
+                for (int i = 0; i < iters; ++i) run_unfused();
+                Finish(ctx.dev->command_queue());
+                double unf_us = us_since(t0) / iters;
+
+                Program prog = CreateProgram();
+                const uint32_t tb = 2048u;
+                const uint32_t cb_tiles[8] = {4u, 4u, 4u, 4u, 2u, 2u, 2u, 4u};
+                for (uint32_t ci = 0; ci < 8u; ++ci) {
+                    auto idx = static_cast<tt::CBIndex>(ci);
+                    CreateCircularBuffer(prog, all_c,
+                        CircularBufferConfig(cb_tiles[ci] * tb, {{idx, tt::DataFormat::Float16_b}}).set_page_size(idx, tb));
+                }
+                auto r_id = CreateKernel(prog, k_rk4_r_, all_c,
+                    DataMovementConfig{.processor = DataMovementProcessor::RISCV_0, .noc = NOC::RISCV_0_default});
+                auto w_id = CreateKernel(prog, k_rk4_w_, all_c,
+                    DataMovementConfig{.processor = DataMovementProcessor::RISCV_1, .noc = NOC::RISCV_1_default});
+                auto c_id = CreateKernel(prog, k_rk4_c_, all_c,
+                    ComputeConfig{.math_fidelity = MathFidelity::HiFi4, .fp32_dest_acc_en = false, .math_approx_mode = false});
+
+                const uint32_t dt_b  = std::bit_cast<uint32_t>(dt);
+                const uint32_t dt2_b = std::bit_cast<uint32_t>(dt * 0.5f);
+                const uint32_t dt3_b = std::bit_cast<uint32_t>(dt / 3.0f);
+                const uint32_t dt6_b = std::bit_cast<uint32_t>(dt / 6.0f);
+                uint32_t toff = 0u;
+                for (uint32_t idx = 0; idx < nc; ++idx) {
+                    CoreCoord cc = {idx / g.y, idx % g.y};
+                    uint32_t nt = cg1.contains(cc) ? nt1 : nt2;
+                    SetRuntimeArgs(prog, r_id, cc, {dX.buffer()->address(), dR.buffer()->address(),
+                                                    dXo.buffer()->address(), toff, nt});
+                    SetRuntimeArgs(prog, w_id, cc, {dD.buffer()->address(), dS.buffer()->address(),
+                                                    toff, nt});
+                    SetRuntimeArgs(prog, c_id, cc, {nt, dt_b, dt2_b, dt3_b, dt6_b});
+                    toff += nt;
+                }
+
+                EnqueueProgram(ctx.dev->command_queue(), prog, false);
+                Finish(ctx.dev->command_queue());
+                auto got_xn = read_tile_f32(dXo, rows, cols);
+
+                auto t1 = Clock::now();
+                for (int i = 0; i < iters; ++i) EnqueueProgram(ctx.dev->command_queue(), prog, false);
+                Finish(ctx.dev->command_queue());
+                double fus_us = us_since(t1) / iters;
+
+                dX.deallocate(true); dR.deallocate(true); dD.deallocate(true);
+                dS.deallocate(true); dXo.deallocate(true);
+                results.push_back({"abio_rk4_replicator", cname, rows, cols, nc, ctx.total_cores,
+                                   unf_us, fus_us, unf_us / std::max(fus_us, 1e-3),
+                                   compute_pcc(ref_xn, got_xn), compute_rmse(ref_xn, got_xn),
+                                   compute_max_abs_err(ref_xn, got_xn)});
             }
         };
 

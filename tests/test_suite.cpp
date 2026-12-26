@@ -300,6 +300,22 @@ void test_kernel_reference_primitives() {
                 ua[i] < 0.0f || ua[i] > 1.0f || va[i] < 0.0f || va[i] > 1.0f) adv_ok = false;
         expect(adv_ok, "Kernel #6 CPU ref gray_scott_rd guards NaN/Inf and clamps outputs to [0,1]");
     }
+
+    // Kernel #7 (abio_rk4_replicator): exact logistic solution accuracy (O(dt^4)), equilibrium & NaN safety
+    {
+        // Exact logistic ODE dx/dt = x*(1 - x) from x0 = 0.2 over dt = 0.25:
+        //   x_exact(t) = 1 / (1 + ((1 - x0)/x0) * exp(-t)) = 1 / (1 + 4 * exp(-0.25))
+        auto y_rk4 = cpu_ref_rk4_replicator({0.2f, 1.0f, std::numeric_limits<float>::quiet_NaN()},
+                                            {1.0f, 1.0f, 0.8f},
+                                            {0.0f, 0.0f, 0.2f},
+                                            {0.0f, 0.0f, 0.05f}, 0.25f);
+        double x_exact = 1.0 / (1.0 + 4.0 * std::exp(-0.25));
+        expect(std::abs(y_rk4[0] - x_exact) < 1e-6,
+               "Kernel #7 CPU ref abio_rk4_replicator matches exact logistic ODE to <1e-6 (O(dt^4))");
+        expect(std::abs(y_rk4[1] - 1.0f) < 1e-6f && std::isfinite(y_rk4[2]) &&
+               y_rk4[2] >= 0.0f && y_rk4[2] <= 1.0f,
+               "Kernel #7 CPU ref abio_rk4_replicator preserves x=1 fixed point & guards NaN");
+    }
 }
 
 void test_ten_paper_algorithms_adversarial() {

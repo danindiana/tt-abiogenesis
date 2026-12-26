@@ -194,6 +194,36 @@ inline std::pair<std::vector<float>, std::vector<float>> cpu_ref_gray_scott_rd(
     return {U_out, V_out};
 }
 
+// Reference for Kernel #7 (abio_rk4_replicator — 4th-Order Runge-Kutta Nonlinear Replicator ODE):
+//   dx/dt = f(x) = r*x*(1 - x) - d*x + s = x*((r - d) - r*x) + s
+//   Classical 4-stage RK4 with exact [0, 1] physical concentration clamp & NaN safety.
+inline std::vector<float> cpu_ref_rk4_replicator(
+    const std::vector<float>& X,
+    const std::vector<float>& R,
+    const std::vector<float>& D,
+    const std::vector<float>& S,
+    float dt = 0.25f)
+{
+    const size_t n = std::min({X.size(), R.size(), D.size(), S.size()});
+    std::vector<float> out(n, 0.0f);
+    if (!std::isfinite(dt) || dt < 0.0f) dt = 0.25f;
+    for (size_t i = 0; i < n; ++i) {
+        double x = std::isfinite(X[i]) ? X[i] : 0.0;
+        double r = std::isfinite(R[i]) ? R[i] : 0.0;
+        double d = std::isfinite(D[i]) ? D[i] : 0.0;
+        double s = std::isfinite(S[i]) ? S[i] : 0.0;
+        double a = r - d;
+        auto f = [&](double y) { return y * (a - r * y) + s; };
+        double k1 = f(x);
+        double k2 = f(x + 0.5 * dt * k1);
+        double k3 = f(x + 0.5 * dt * k2);
+        double k4 = f(x + dt * k3);
+        double xn = x + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+        out[i] = static_cast<float>(std::clamp(xn, 0.0, 1.0));
+    }
+    return out;
+}
+
 // General CPU FP32 dense matrix multiply: C[M x N] = A[M x K] * B[K x N] (or B^T if transpose_b)
 inline std::vector<float> cpu_matmul(
     const std::vector<float>& A, uint32_t M, uint32_t K,
