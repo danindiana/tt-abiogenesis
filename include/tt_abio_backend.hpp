@@ -368,6 +368,7 @@ class TTAbioBackend {
     std::string k_ac_r_,  k_ac_c_,  k_ac_w_;
     std::string k_hm_r_,  k_hm_c_,  k_hm_w_;
     std::string k_wd_r_,  k_wd_c_,  k_wd_w_;
+    std::string k_gs_r_,  k_gs_c_,  k_gs_w_;
 
     static double ms_since(Clock::time_point t0) {
         return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -636,9 +637,13 @@ public:
         k_wd_c_ = std::filesystem::absolute(kdir + "/wetdry_fitness_compute.cpp").string();
         k_wd_w_ = std::filesystem::absolute(kdir + "/wetdry_fitness_writer.cpp").string();
 
+        k_gs_r_ = std::filesystem::absolute(kdir + "/gray_scott_rd_reader.cpp").string();
+        k_gs_c_ = std::filesystem::absolute(kdir + "/gray_scott_rd_compute.cpp").string();
+        k_gs_w_ = std::filesystem::absolute(kdir + "/gray_scott_rd_writer.cpp").string();
+
         for (const auto& p : {k_bp_r_, k_bp_c_, k_bp_w_, k_qs_r_, k_qs_c_, k_qs_w_,
                               k_ac_r_, k_ac_c_, k_ac_w_, k_hm_r_, k_hm_c_, k_hm_w_,
-                              k_wd_r_, k_wd_c_, k_wd_w_}) {
+                              k_wd_r_, k_wd_c_, k_wd_w_, k_gs_r_, k_gs_c_, k_gs_w_}) {
             if (!std::filesystem::exists(p)) {
                 throw std::runtime_error("Missing RISC-V Tensix kernel file: " + p);
             }
@@ -2315,6 +2320,148 @@ public:
                                    unf_us, fus_us, unf_us / std::max(fus_us, 1e-3),
                                    compute_pcc(ref_fit, got_fit), compute_rmse(ref_fit, got_fit),
                                    compute_max_abs_err(ref_fit, got_fit)});
+            }
+
+            // 6. gray_scott_rd (Kernel #6 — Fused L1 2D 5-Point MatMul-Halo Gray-Scott Reaction-Diffusion)
+            //    Refactors arXiv:2605.07599 (Tenstorrent MatMul Stencils), arXiv:2610.18382 (PrismStencil),
+            //    arXiv:2409.18835 (Grayskull Stencils), and arXiv:2612.27896 (NOMUS Gray-Scott).
+            //    Fuses 12 exact 32x32 FPU stencil MatMuls + 20 reaction/update/clamp ops in ONE pass!
+            {
+                const float Du = 0.16f, Dv = 0.08f, F = 0.035f, k_kill = 0.065f, dt = 0.8f;
+                const uint32_t Mt = rows / TILE_SZ;
+                const uint32_t Nt = cols / TILE_SZ;
+
+                // Smooth spatial Turing-seed initial field + high-gradient seam perturbations to stress halos
+                std::vector<float> U0(n), V0(n);
+                for (uint32_t r = 0; r < rows; ++r) {
+                    for (uint32_t c = 0; c < cols; ++c) {
+                        const size_t idx = static_cast<size_t>(r) * cols + c;
+                        const float sr = std::sin(static_cast<float>(r) * 0.19f + static_cast<float>(c) * 0.07f);
+                        const float sc = std::cos(static_cast<float>(c) * 0.23f - static_cast<float>(r) * 0.11f);
+                        U0[idx] = std::clamp(0.55f + 0.35f * sr, 0.05f, 0.98f);
+                        V0[idx] = std::clamp(0.25f + 0.20f * sc, 0.02f, 0.70f);
+                    }
+                }
+                auto [ref_U, ref_V] = cpu_ref_gray_scott_rd(U0, V0, rows, cols, Du, Dv, F, k_kill, dt);
+
+                // Periodic 1D Laplacian matrices D_H [rows x rows] & D_W [cols x cols] for unfused MatMul baseline
+                std::vector<float> Dh(static_cast<size_t>(rows) * rows, 0.0f);
+                for (uint32_t r = 0; r < rows; ++r) {
+                    Dh[static_cast<size_t>(r) * rows + r] = -2.0f;
+                    Dh[static_cast<size_t>(r) * rows + ((r == 0) ? (rows - 1) : (r - 1))] = 1.0f;
+                    Dh[static_cast<size_t>(r) * rows + ((r + 1 == rows) ? 0 : (r + 1))] = 1.0f;
+                }
+                std::vector<float> Dw(static_cast<size_t>(cols) * cols, 0.0f);
+                for (uint32_t c = 0; c < cols; ++c) {
+                    Dw[static_cast<size_t>(c) * cols + c] = -2.0f;
+                    Dw[static_cast<size_t>(c) * cols + ((c == 0) ? (cols - 1) : (c - 1))] = 1.0f;
+                    Dw[static_cast<size_t>(c) * cols + ((c + 1 == cols) ? 0 : (c + 1))] = 1.0f;
+                }
+
+                Tensor dU   = upload_tile_f32(ctx.dev, U0, rows, cols);
+                Tensor dV   = upload_tile_f32(ctx.dev, V0, rows, cols);
+                Tensor dU_o = alloc_zeros_tile(ctx.dev, rows, cols);
+                Tensor dV_o = alloc_zeros_tile(ctx.dev, rows, cols);
+                Tensor dDh  = upload_tile_f32(ctx.dev, Dh, rows, rows);
+                Tensor dDw  = upload_tile_f32(ctx.dev, Dw, cols, cols);
+
+                // Unfused TTNN MatMul-Stencil baseline (arXiv:2605.07599):
+                //   lapU = Dh@U + U@Dw; lapV = Dh@V + V@Dw; uvv = U*V*V; update + clamp[0,1]
+                auto run_unfused = [&]() {
+                    Tensor lu1 = matmul_bf16(dDh, dU);
+                    Tensor lu2 = matmul_bf16(dU, dDw);
+                    Tensor lu  = ttnn::add(lu1, lu2, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG);
+                    lu1.deallocate(true); lu2.deallocate(true);
+
+                    Tensor lv1 = matmul_bf16(dDh, dV);
+                    Tensor lv2 = matmul_bf16(dV, dDw);
+                    Tensor lv  = ttnn::add(lv1, lv2, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG);
+                    lv1.deallocate(true); lv2.deallocate(true);
+
+                    Tensor v2  = ttnn::multiply(dV, dV, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG);
+                    Tensor uvv = ttnn::multiply(dU, v2, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); v2.deallocate(true);
+
+                    Tensor lu_s = ttnn::multiply(lu, dt * Du, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); lu.deallocate(true);
+                    Tensor lv_s = ttnn::multiply(lv, dt * Dv, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); lv.deallocate(true);
+                    Tensor r_s  = ttnn::multiply(uvv, dt, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); uvv.deallocate(true);
+
+                    Tensor u1 = ttnn::multiply(dU, 1.0f - dt * F, std::nullopt, ttnn::DRAM_MEMORY_CONFIG);
+                    Tensor u2 = ttnn::add(u1, dt * F, std::nullopt, ttnn::DRAM_MEMORY_CONFIG); u1.deallocate(true);
+                    Tensor u3 = ttnn::add(u2, lu_s, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); u2.deallocate(true); lu_s.deallocate(true);
+                    Tensor u4 = ttnn::subtract(u3, r_s, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); u3.deallocate(true);
+                    Tensor u5 = ttnn::relu(u4, ttnn::DRAM_MEMORY_CONFIG); u4.deallocate(true);
+
+                    Tensor v1 = ttnn::multiply(dV, 1.0f - dt * (F + k_kill), std::nullopt, ttnn::DRAM_MEMORY_CONFIG);
+                    Tensor v3 = ttnn::add(v1, lv_s, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); v1.deallocate(true); lv_s.deallocate(true);
+                    Tensor v4 = ttnn::add(v3, r_s, DataType::BFLOAT16, ttnn::DRAM_MEMORY_CONFIG); v3.deallocate(true); r_s.deallocate(true);
+                    Tensor v5 = ttnn::relu(v4, ttnn::DRAM_MEMORY_CONFIG); v4.deallocate(true);
+                    u5.deallocate(true); v5.deallocate(true);
+                };
+                run_unfused(); Finish(ctx.dev->command_queue());
+                auto t0 = Clock::now();
+                for (int i = 0; i < iters; ++i) run_unfused();
+                Finish(ctx.dev->command_queue());
+                double unf_us = us_since(t0) / iters;
+
+                Program prog = CreateProgram();
+                const uint32_t tb = 2048u;
+                // 8 contiguous CBs (CB0..CB7):
+                // CB0=U 5-tile ping-pong(10), CB1=V 5-tile ping-pong(10), CB2=stencil[3],
+                // CB3=lapU(2), CB4=lapV(2), CB5=uvv(2), CB6=U_out(4), CB7=V_out(4) -> 74 KB/core!
+                const uint32_t cb_tiles[8] = {10u, 10u, 3u, 2u, 2u, 2u, 4u, 4u};
+                for (uint32_t ci = 0; ci < 8u; ++ci) {
+                    auto idx = static_cast<tt::CBIndex>(ci);
+                    CreateCircularBuffer(prog, all_c,
+                        CircularBufferConfig(cb_tiles[ci] * tb, {{idx, tt::DataFormat::Float16_b}}).set_page_size(idx, tb));
+                }
+                auto r_id = CreateKernel(prog, k_gs_r_, all_c,
+                    DataMovementConfig{.processor = DataMovementProcessor::RISCV_0, .noc = NOC::RISCV_0_default});
+                auto w_id = CreateKernel(prog, k_gs_w_, all_c,
+                    DataMovementConfig{.processor = DataMovementProcessor::RISCV_1, .noc = NOC::RISCV_1_default});
+                auto c_id = CreateKernel(prog, k_gs_c_, all_c,
+                    ComputeConfig{.math_fidelity = MathFidelity::HiFi4, .fp32_dest_acc_en = false, .math_approx_mode = false});
+
+                const uint32_t dt_du_b   = std::bit_cast<uint32_t>(dt * Du);
+                const uint32_t dt_dv_b   = std::bit_cast<uint32_t>(dt * Dv);
+                const uint32_t dt_b      = std::bit_cast<uint32_t>(dt);
+                const uint32_t dt_f_b    = std::bit_cast<uint32_t>(dt * F);
+                const uint32_t om_dtf_b  = std::bit_cast<uint32_t>(1.0f - dt * F);
+                const uint32_t om_dtfk_b = std::bit_cast<uint32_t>(1.0f - dt * (F + k_kill));
+
+                uint32_t toff = 0;
+                for (uint32_t idx = 0; idx < nc; ++idx) {
+                    CoreCoord cc = {idx / g.y, idx % g.y};
+                    uint32_t nt = cg1.contains(cc) ? nt1 : nt2;
+                    uint32_t start_tr = toff / Nt;
+                    uint32_t start_tc = toff % Nt;
+                    SetRuntimeArgs(prog, r_id, cc, {dU.buffer()->address(), dU_o.buffer()->address(),
+                                                    start_tr, start_tc, nt, Mt, Nt});
+                    SetRuntimeArgs(prog, w_id, cc, {dV.buffer()->address(), dV_o.buffer()->address(),
+                                                    start_tr, start_tc, nt, Mt, Nt});
+                    SetRuntimeArgs(prog, c_id, cc, {nt, dt_du_b, dt_dv_b, dt_b, dt_f_b, om_dtf_b, om_dtfk_b});
+                    toff += nt;
+                }
+
+                EnqueueProgram(ctx.dev->command_queue(), prog, false);
+                Finish(ctx.dev->command_queue());
+                auto got_U = read_tile_f32(dU_o, rows, cols);
+                auto got_V = read_tile_f32(dV_o, rows, cols);
+
+                auto t1 = Clock::now();
+                for (int i = 0; i < iters; ++i) EnqueueProgram(ctx.dev->command_queue(), prog, false);
+                Finish(ctx.dev->command_queue());
+                double fus_us = us_since(t1) / iters;
+
+                dU.deallocate(true); dV.deallocate(true); dU_o.deallocate(true); dV_o.deallocate(true);
+                dDh.deallocate(true); dDw.deallocate(true);
+
+                // Validate BOTH U and V fields (report conservative min PCC / max RMSE / max abs err)
+                double pcc_both = std::min(compute_pcc(ref_U, got_U), compute_pcc(ref_V, got_V));
+                double rmse_both = std::max(compute_rmse(ref_U, got_U), compute_rmse(ref_V, got_V));
+                double merr_both = std::max(compute_max_abs_err(ref_U, got_U), compute_max_abs_err(ref_V, got_V));
+                results.push_back({"gray_scott_rd", cname, rows, cols, nc, ctx.total_cores,
+                                   unf_us, fus_us, unf_us / std::max(fus_us, 1e-3),
+                                   pcc_both, rmse_both, merr_both});
             }
         };
 

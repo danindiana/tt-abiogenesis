@@ -268,6 +268,38 @@ void test_kernel_reference_primitives() {
            "Kernel #5 CPU ref wetdry_fitness enforces 0.05 floor clamp & high-T release");
     expect(std::isfinite(w_rel[2]) && std::isfinite(w_fit[2]) && w_fit[2] >= 0.05f,
            "Kernel #5 CPU ref wetdry_fitness survives adversarial NaN inputs");
+
+    // Kernel #6 (gray_scott_rd): steady-state equilibrium, periodic corner wraparound, [0,1] clamp & NaN safety
+    {
+        // Uniform (U=1, V=0) is exact fixed point of Gray-Scott (lap=0, U*V^2=0, F*(1-U)=0)
+        std::vector<float> U_eq(16, 1.0f), V_eq(16, 0.0f);
+        auto [u1, v1] = cpu_ref_gray_scott_rd(U_eq, V_eq, 4, 4, 0.16f, 0.08f, 0.035f, 0.065f, 1.0f);
+        bool eq_ok = true;
+        for (size_t i = 0; i < 16; ++i)
+            if (std::abs(u1[i] - 1.0f) > 1e-6f || std::abs(v1[i]) > 1e-6f) eq_ok = false;
+        expect(eq_ok, "Kernel #6 CPU ref gray_scott_rd preserves (U=1, V=0) steady state");
+
+        // Single delta pulse at corner (0,0) must diffuse periodically to (3,0), (1,0), (0,3), (0,1)!
+        std::vector<float> U_p(16, 0.5f), V_p(16, 0.0f);
+        V_p[0] = 0.5f;
+        auto [up, vp] = cpu_ref_gray_scott_rd(U_p, V_p, 4, 4, 0.16f, 0.08f, 0.0f, 0.0f, 1.0f);
+        const float exp_nbr = 0.08f * 0.5f; // Dv * V[0,0] = 0.04
+        expect(std::abs(vp[3 * 4 + 0] - exp_nbr) < 1e-6f &&
+               std::abs(vp[0 * 4 + 3] - exp_nbr) < 1e-6f &&
+               std::abs(vp[1 * 4 + 0] - exp_nbr) < 1e-6f &&
+               std::abs(vp[0 * 4 + 1] - exp_nbr) < 1e-6f,
+               "Kernel #6 CPU ref gray_scott_rd enforces exact toroidal 2D 5-point wraparound");
+
+        // Adversarial NaN & extreme out-of-range inputs stay finite & clamped in [0, 1]
+        std::vector<float> U_adv = {std::numeric_limits<float>::quiet_NaN(), 5.0f, -3.0f, 0.5f};
+        std::vector<float> V_adv = {0.2f, std::numeric_limits<float>::infinity(), 2.0f, -1.0f};
+        auto [ua, va] = cpu_ref_gray_scott_rd(U_adv, V_adv, 2, 2);
+        bool adv_ok = true;
+        for (size_t i = 0; i < 4; ++i)
+            if (!std::isfinite(ua[i]) || !std::isfinite(va[i]) ||
+                ua[i] < 0.0f || ua[i] > 1.0f || va[i] < 0.0f || va[i] > 1.0f) adv_ok = false;
+        expect(adv_ok, "Kernel #6 CPU ref gray_scott_rd guards NaN/Inf and clamps outputs to [0,1]");
+    }
 }
 
 void test_ten_paper_algorithms_adversarial() {

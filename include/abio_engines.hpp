@@ -143,6 +143,57 @@ inline std::pair<std::vector<float>, std::vector<float>> cpu_ref_wetdry_fitness(
     return {rel, fit};
 }
 
+// Reference for Kernel #6 (gray_scott_rd — 2D 5-point periodic Gray-Scott Turing-pattern PDE):
+//   lap(X)[r,c] = X[r-1,c] + X[r+1,c] + X[r,c-1] + X[r,c+1] - 4*X[r,c]  (periodic toroidal wrap)
+//   U_next = clamp(U + dt * (Du * lap(U) - U * V^2 + F * (1 - U)), 0, 1)
+//   V_next = clamp(V + dt * (Dv * lap(V) + U * V^2 - (F + k) * V), 0, 1)
+inline std::pair<std::vector<float>, std::vector<float>> cpu_ref_gray_scott_rd(
+    const std::vector<float>& U,
+    const std::vector<float>& V,
+    uint32_t rows,
+    uint32_t cols,
+    float Du = 0.16f,
+    float Dv = 0.08f,
+    float F  = 0.035f,
+    float k  = 0.065f,
+    float dt = 1.0f)
+{
+    const size_t n = static_cast<size_t>(rows) * cols;
+    std::vector<float> U_out(n, 0.0f), V_out(n, 0.0f);
+    if (rows == 0 || cols == 0 || U.size() < n || V.size() < n) return {U_out, V_out};
+    if (!std::isfinite(Du)) Du = 0.16f;
+    if (!std::isfinite(Dv)) Dv = 0.08f;
+    if (!std::isfinite(F))  F  = 0.035f;
+    if (!std::isfinite(k))  k  = 0.065f;
+    if (!std::isfinite(dt) || dt < 0.0f) dt = 1.0f;
+
+    auto at = [&](const std::vector<float>& arr, uint32_t r, uint32_t c) -> float {
+        float val = arr[static_cast<size_t>(r) * cols + c];
+        return std::isfinite(val) ? val : 0.0f;
+    };
+
+    for (uint32_t r = 0; r < rows; ++r) {
+        const uint32_t rn = (r == 0) ? (rows - 1) : (r - 1);
+        const uint32_t rs = (r + 1 == rows) ? 0 : (r + 1);
+        for (uint32_t c = 0; c < cols; ++c) {
+            const uint32_t cw = (c == 0) ? (cols - 1) : (c - 1);
+            const uint32_t ce = (c + 1 == cols) ? 0 : (c + 1);
+
+            const float uc = at(U, r, c);
+            const float vc = at(V, r, c);
+            const float lap_u = at(U, rn, c) + at(U, rs, c) + at(U, r, cw) + at(U, r, ce) - 4.0f * uc;
+            const float lap_v = at(V, rn, c) + at(V, rs, c) + at(V, r, cw) + at(V, r, ce) - 4.0f * vc;
+            const float uvv   = uc * vc * vc;
+
+            const float un = uc + dt * (Du * lap_u - uvv + F * (1.0f - uc));
+            const float vn = vc + dt * (Dv * lap_v + uvv - (F + k) * vc);
+            U_out[static_cast<size_t>(r) * cols + c] = std::clamp(un, 0.0f, 1.0f);
+            V_out[static_cast<size_t>(r) * cols + c] = std::clamp(vn, 0.0f, 1.0f);
+        }
+    }
+    return {U_out, V_out};
+}
+
 // General CPU FP32 dense matrix multiply: C[M x N] = A[M x K] * B[K x N] (or B^T if transpose_b)
 inline std::vector<float> cpu_matmul(
     const std::vector<float>& A, uint32_t M, uint32_t K,
