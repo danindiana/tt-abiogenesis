@@ -1,7 +1,8 @@
 // ============================================================================
-// Custom RISC-V Tensix Compute Kernel #1: Single-Pass Fused L1 Boltzmann Filter
-// Computes P_ij = exp(C_ij * beta_eff) * M_hairpin(i, j) entirely in L1 SRAM!
-// Contiguous CB0..CB3: CB0=C, CB1=M, CB2=ExpC(scratch), CB3=P_out
+// Custom RISC-V Tensix Compute Kernel #1 v2: Zero-Spill DST-Resident Boltzmann
+// Computes P_ij = exp(C_ij * beta_eff) * M_hairpin(i, j) in ONE SINGLE DST PASS!
+//   - Contiguous CB0=C, CB1=M, CB2=P_out (ZERO scratch CB!)
+//   - DEST_TO_SRCA ELWMUL + BLOCK=8 DST batching -> 16x fewer sync barriers!
 // ============================================================================
 #include <cstdint>
 #include "compute_kernel_api.h"
@@ -16,52 +17,39 @@ void MAIN {
     const uint32_t num_tiles = get_arg_val<uint32_t>(0);
     const uint32_t beta_bits = get_arg_val<uint32_t>(1);
 
-    constexpr uint32_t cb_c    = tt::CBIndex::c_0;
-    constexpr uint32_t cb_m    = tt::CBIndex::c_1;
-    constexpr uint32_t cb_expc = tt::CBIndex::c_2;
-    constexpr uint32_t cb_out  = tt::CBIndex::c_3;
+    constexpr uint32_t cb_c   = tt::CBIndex::c_0;
+    constexpr uint32_t cb_m   = tt::CBIndex::c_1;
+    constexpr uint32_t cb_out = tt::CBIndex::c_2;
+    constexpr uint32_t BLOCK  = 8u;
 
-    binary_op_init_common(cb_c, cb_m, cb_out);
+    unary_op_init_common(cb_c, cb_out);
 
-    for (uint32_t t = 0; t < num_tiles; ++t) {
-        // Stage 1: ExpC = exp(C * beta_eff) -> CB2
-        cb_wait_front(cb_c, 1);
-        cb_reserve_back(cb_expc, 1);
+    for (uint32_t t = 0; t < num_tiles; t += BLOCK) {
+        const uint32_t b = (num_tiles - t < BLOCK) ? (num_tiles - t) : BLOCK;
+        cb_wait_front(cb_c,   b);
+        cb_wait_front(cb_m,   b);
+        cb_reserve_back(cb_out, b);
 
+        tile_regs_acquire();
         copy_tile_to_dst_init_short(cb_c);
+        for (uint32_t j = 0; j < b; ++j) copy_tile(cb_c, j, j);
         binop_with_scalar_tile_init();
+        for (uint32_t j = 0; j < b; ++j) mul_unary_tile(j, beta_bits);
         exp_tile_init<false>();
-
-        tile_regs_acquire();
-        copy_tile(cb_c, 0, 0);
-        mul_unary_tile(0, beta_bits);
-        exp_tile<false>(0);
+        for (uint32_t j = 0; j < b; ++j) exp_tile<false>(j);
+        binary_dest_reuse_tiles_init<ELWMUL, EltwiseBinaryReuseDestType::DEST_TO_SRCA>(cb_m);
+        for (uint32_t j = 0; j < b; ++j) {
+            binary_dest_reuse_tiles<ELWMUL, EltwiseBinaryReuseDestType::DEST_TO_SRCA>(cb_m, j, j);
+        }
         tile_regs_commit();
 
         tile_regs_wait();
-        pack_tile(0, cb_expc);
+        for (uint32_t j = 0; j < b; ++j) pack_tile(j, cb_out);
         tile_regs_release();
 
-        cb_pop_front(cb_c, 1);
-        cb_push_back(cb_expc, 1);
-
-        // Stage 2: P_out = ExpC * M_hairpin -> CB3
-        cb_wait_front(cb_expc, 1);
-        cb_wait_front(cb_m, 1);
-        cb_reserve_back(cb_out, 1);
-
-        mul_tiles_init(cb_expc, cb_m);
-        tile_regs_acquire();
-        mul_tiles(cb_expc, cb_m, 0, 0, 0);
-        tile_regs_commit();
-
-        tile_regs_wait();
-        pack_tile(0, cb_out);
-        tile_regs_release();
-
-        cb_pop_front(cb_expc, 1);
-        cb_pop_front(cb_m, 1);
-        cb_push_back(cb_out, 1);
+        cb_pop_front(cb_c,   b);
+        cb_pop_front(cb_m,   b);
+        cb_push_back(cb_out, b);
     }
 }
 } // namespace NAMESPACE

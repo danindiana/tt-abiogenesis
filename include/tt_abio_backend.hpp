@@ -451,9 +451,10 @@ class TTAbioBackend {
         cp->num_cores = nc;
 
         const uint32_t tile_bytes = 2048; // 32x32 BF16 = 2048 bytes
+        // 16-tile double-buffered CBs (2 x BLOCK=8) for full pipelined NoC/TRISC overlap
         for (uint32_t i = 0; i < num_cbs; ++i) {
             auto idx = static_cast<tt::CBIndex>(i);
-            CircularBufferConfig cb = CircularBufferConfig(2 * tile_bytes, {{idx, tt::DataFormat::Float16_b}})
+            CircularBufferConfig cb = CircularBufferConfig(16 * tile_bytes, {{idx, tt::DataFormat::Float16_b}})
                                           .set_page_size(idx, tile_bytes);
             CreateCircularBuffer(cp->prog, all_cores, cb);
         }
@@ -487,7 +488,7 @@ class TTAbioBackend {
     void enqueue_bp_boltzmann(CardContext& ctx, const Tensor& C, const Tensor& M,
                               const Tensor& out, uint32_t rows, uint32_t cols, float beta) {
         using namespace tt::tt_metal;
-        CachedProg& cp = get_or_build_prog(ctx, 1, k_bp_r_, k_bp_c_, k_bp_w_, rows, cols, 4);
+        CachedProg& cp = get_or_build_prog(ctx, 1, k_bp_r_, k_bp_c_, k_bp_w_, rows, cols, 3);
         uint32_t ca = C.buffer()->address(), ma = M.buffer()->address(), oa = out.buffer()->address();
         uint32_t bb = std::bit_cast<uint32_t>(beta);
         for (uint32_t i = 0; i < cp.num_cores; ++i) {
@@ -503,7 +504,7 @@ class TTAbioBackend {
                                    const Tensor& out, uint32_t rows, uint32_t cols,
                                    float inv_mean_f, float decay) {
         using namespace tt::tt_metal;
-        CachedProg& cp = get_or_build_prog(ctx, 2, k_qs_r_, k_qs_c_, k_qs_w_, rows, cols, 6);
+        CachedProg& cp = get_or_build_prog(ctx, 2, k_qs_r_, k_qs_c_, k_qs_w_, rows, cols, 4);
         uint32_t qa = QX.buffer()->address(), xa = X_prev.buffer()->address(), oa = out.buffer()->address();
         uint32_t ib = std::bit_cast<uint32_t>(inv_mean_f);
         uint32_t db = std::bit_cast<uint32_t>(decay);
@@ -520,7 +521,7 @@ class TTAbioBackend {
                               const Tensor& out, uint32_t rows, uint32_t cols,
                               float dt, float eff_decay) {
         using namespace tt::tt_metal;
-        CachedProg& cp = get_or_build_prog(ctx, 3, k_ac_r_, k_ac_c_, k_ac_w_, rows, cols, 8);
+        CachedProg& cp = get_or_build_prog(ctx, 3, k_ac_r_, k_ac_c_, k_ac_w_, rows, cols, 4);
         uint32_t ca = C.buffer()->address(), ja = J.buffer()->address(), pa = Phi.buffer()->address();
         uint32_t oa = out.buffer()->address();
         uint32_t dt_b    = std::bit_cast<uint32_t>(dt);
@@ -537,7 +538,7 @@ class TTAbioBackend {
     void enqueue_homology_filter(CardContext& ctx, const Tensor& S, const Tensor& out,
                                  uint32_t rows, uint32_t cols, float tau) {
         using namespace tt::tt_metal;
-        CachedProg& cp = get_or_build_prog(ctx, 4, k_hm_r_, k_hm_c_, k_hm_w_, rows, cols, 3);
+        CachedProg& cp = get_or_build_prog(ctx, 4, k_hm_r_, k_hm_c_, k_hm_w_, rows, cols, 2);
         uint32_t sa = S.buffer()->address(), oa = out.buffer()->address();
         uint32_t tb = std::bit_cast<uint32_t>(tau);
         for (uint32_t i = 0; i < cp.num_cores; ++i) {
