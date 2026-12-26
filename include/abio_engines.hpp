@@ -112,6 +112,37 @@ inline std::vector<float> cpu_ref_homology_filter(
     return out;
 }
 
+// Reference for Kernel #5 (wetdry_fitness — Damer-Deamer/Szostak strand-release & thermal fitness):
+//   Rel[i] = sigmoid((T_dry - Tm[i]) * inv_width)
+//   Fit[i] = max(0.05, (0.35 + 0.65 * Rel[i]) * (0.80 + 0.40 * Mfe[i]) * (0.30 + 1.65 * Stab[i] + 0.55 * Pair[i]))
+inline std::pair<std::vector<float>, std::vector<float>> cpu_ref_wetdry_fitness(
+    const std::vector<float>& stab,
+    const std::vector<float>& paired,
+    const std::vector<float>& tm,
+    const std::vector<float>& mfe_prob,
+    float t_dry_c = 80.0f,
+    float inv_width = 1.0f / 6.0f)
+{
+    const size_t n = std::min({stab.size(), paired.size(), tm.size(), mfe_prob.size()});
+    std::vector<float> rel(n, 0.0f), fit(n, 0.05f);
+    if (!std::isfinite(t_dry_c)) t_dry_c = 80.0f;
+    if (!std::isfinite(inv_width) || inv_width <= 0.0f) inv_width = 1.0f / 6.0f;
+    for (size_t i = 0; i < n; ++i) {
+        float s  = std::isfinite(stab[i])     ? stab[i]     : 0.0f;
+        float p  = std::isfinite(paired[i])   ? paired[i]   : 0.0f;
+        float t  = std::isfinite(tm[i])       ? tm[i]       : t_dry_c;
+        float mp = std::isfinite(mfe_prob[i]) ? mfe_prob[i] : 0.0f;
+        float z  = std::clamp((t_dry_c - t) * inv_width, -60.0f, 60.0f);
+        float r  = 1.0f / (1.0f + std::exp(-z));
+        float base = 0.30f + 1.65f * s + 0.55f * p;
+        float sharp = 0.80f + 0.40f * mp;
+        float f  = (0.35f + 0.65f * r) * sharp * base;
+        rel[i] = r;
+        fit[i] = (f > 0.05f) ? f : 0.05f;
+    }
+    return {rel, fit};
+}
+
 // General CPU FP32 dense matrix multiply: C[M x N] = A[M x K] * B[K x N] (or B^T if transpose_b)
 inline std::vector<float> cpu_matmul(
     const std::vector<float>& A, uint32_t M, uint32_t K,

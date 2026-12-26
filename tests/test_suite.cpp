@@ -253,6 +253,21 @@ void test_kernel_reference_primitives() {
 
     auto hm = cpu_ref_homology_filter({0.2f, 0.5f, 0.8f}, 0.5f);
     expect(hm[0] == 0.0f && hm[1] == 0.0f && std::abs(hm[2] - 0.09f) < 1e-6f, "Kernel #4 CPU ref homology_filter exact");
+
+    // Kernel #5 (wetdry_fitness): midpoint Tm==T_dry -> rel=0.5, low stab clamped to 0.05, NaN-safe
+    auto [w_rel, w_fit] = cpu_ref_wetdry_fitness(
+        {0.5f, -5.0f, std::numeric_limits<float>::quiet_NaN()},
+        {0.4f,  0.0f, 0.2f},
+        {80.0f, 62.0f, 92.0f},
+        {0.5f,  0.0f, 0.5f},
+        80.0f, 1.0f / 6.0f);
+    float exp_fit0 = (0.35f + 0.65f * 0.5f) * (0.80f + 0.40f * 0.5f) * (0.30f + 1.65f * 0.5f + 0.55f * 0.4f);
+    expect(std::abs(w_rel[0] - 0.5f) < 1e-6f && std::abs(w_fit[0] - exp_fit0) < 1e-5f,
+           "Kernel #5 CPU ref wetdry_fitness exact at Tm==T_dry midpoint");
+    expect(w_rel[1] > 0.95f && std::abs(w_fit[1] - 0.05f) < 1e-6f,
+           "Kernel #5 CPU ref wetdry_fitness enforces 0.05 floor clamp & high-T release");
+    expect(std::isfinite(w_rel[2]) && std::isfinite(w_fit[2]) && w_fit[2] >= 0.05f,
+           "Kernel #5 CPU ref wetdry_fitness survives adversarial NaN inputs");
 }
 
 void test_ten_paper_algorithms_adversarial() {

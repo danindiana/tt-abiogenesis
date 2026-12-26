@@ -2272,7 +2272,9 @@ public:
                 Program prog = CreateProgram();
                 const uint32_t tb = 2048u;
                 for (uint32_t ci = 0; ci < 8u; ++ci) {
-                    const uint32_t nt_cb = (ci == 4u || ci == 5u) ? 8u : 16u;
+                    // Use 16 tiles across all 8 CBs (256 KB / 1 MB L1) so reused scratch CB4/CB5
+                    // never wrap even on non-multiple-of-BLOCK (b < 4) tile tails!
+                    const uint32_t nt_cb = 16u;
                     auto idx = static_cast<tt::CBIndex>(ci);
                     CreateCircularBuffer(prog, all_c,
                         CircularBufferConfig(nt_cb * tb, {{idx, tt::DataFormat::Float16_b}}).set_page_size(idx, tb));
